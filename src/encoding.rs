@@ -75,93 +75,84 @@ impl Base64 {
     /// Go `DecodeString`. Like Go's default (non-`Strict()`) encodings, nonzero trailing bits
     /// are ignored. Go skips '\r' and '\n'; so do we.
     pub fn decode(&self, src: impl AsRef<[u8]>) -> Result<Vec<u8>, CorruptInputError> {
-        let src = src.as_ref();
+        self.decode_mode(src.as_ref(), false)
+    }
+
+    /// Go `enc.Strict().DecodeString`: also rejects nonzero trailing padding bits.
+    pub fn decode_strict(&self, src: impl AsRef<[u8]>) -> Result<Vec<u8>, CorruptInputError> {
+        self.decode_mode(src.as_ref(), true)
+    }
+
+    /// Mirrors Go's `decodeQuantum`, including its choice of error offsets.
+    fn decode_mode(&self, src: &[u8], strict: bool) -> Result<Vec<u8>, CorruptInputError> {
         let mut rev = [0xffu8; 256];
         for (i, &c) in self.alphabet.iter().enumerate() {
             rev[c as usize] = i as u8;
         }
-        let mut out = Vec::with_capacity(src.len() / 4 * 3 + 3);
-        let mut quad = [0u8; 4];
-        let mut q = 0usize;
-        let mut i = 0usize;
-        let mut last_pos = [0usize; 4];
-        while i < src.len() {
-            let c = src[i];
-            if c == b'\r' || c == b'\n' {
+        let skip_newlines = |mut i: usize| {
+            while matches!(src.get(i), Some(b'\r' | b'\n')) {
                 i += 1;
-                continue;
             }
-            if c == b'=' {
-                if !self.pad {
-                    return Err(CorruptInputError(i));
-                }
-                // Padding: valid only at q==2 ("xx==") or q==3 ("xxx=").
-                match q {
-                    2 => {
-                        // need a second '=' (skipping newlines)
-                        let mut j = i + 1;
-                        while j < src.len() && (src[j] == b'\r' || src[j] == b'\n') {
-                            j += 1;
-                        }
-                        if j >= src.len() {
-                            return Err(CorruptInputError(src.len()));
-                        }
-                        if src[j] != b'=' {
-                            return Err(CorruptInputError(j));
-                        }
-                        i = j + 1;
+            i
+        };
+        let mut out = Vec::with_capacity(src.len() / 4 * 3 + 3);
+        let mut si = 0usize;
+        loop {
+            let mut quad = [0u8; 4];
+            let mut len = 0usize;
+            let mut trailing = None;
+            while len < 4 {
+                let Some(&c) = src.get(si) else {
+                    if len == 0 {
+                        return Ok(out);
                     }
-                    3 => i += 1,
-                    _ => return Err(CorruptInputError(i)),
+                    if len == 1 || self.pad {
+                        return Err(CorruptInputError(si - len));
+                    }
+                    break;
+                };
+                si += 1;
+                let v = rev[c as usize];
+                if v != 0xff {
+                    quad[len] = v;
+                    len += 1;
+                    continue;
                 }
-                while i < src.len() && (src[i] == b'\r' || src[i] == b'\n') {
-                    i += 1;
+                if c == b'\r' || c == b'\n' {
+                    continue;
                 }
-                if i < src.len() {
-                    return Err(CorruptInputError(i));
+                if c != b'=' || !self.pad || len < 2 {
+                    return Err(CorruptInputError(si - 1));
                 }
-                return finish(&mut out, &quad, q, &last_pos).map(|_| out);
+                if len == 2 {
+                    si = skip_newlines(si);
+                    match src.get(si) {
+                        None => return Err(CorruptInputError(src.len())),
+                        Some(b'=') => si += 1,
+                        Some(_) => return Err(CorruptInputError(si - 1)),
+                    }
+                }
+                si = skip_newlines(si);
+                if si < src.len() {
+                    trailing = Some(CorruptInputError(si));
+                }
+                break;
             }
-            let v = rev[c as usize];
-            if v == 0xff {
-                return Err(CorruptInputError(i));
+            let bytes = [
+                (quad[0] << 2) | (quad[1] >> 4),
+                (quad[1] << 4) | (quad[2] >> 2),
+                (quad[2] << 6) | quad[3],
+            ];
+            if strict && len < 4 && bytes[len - 1] != 0 {
+                return Err(CorruptInputError(si - (4 - len)));
             }
-            quad[q] = v;
-            last_pos[q] = i;
-            q += 1;
-            if q == 4 {
-                out.push((quad[0] << 2) | (quad[1] >> 4));
-                out.push((quad[1] << 4) | (quad[2] >> 2));
-                out.push((quad[2] << 6) | quad[3]);
-                q = 0;
+            if let Some(err) = trailing {
+                return Err(err);
             }
-            i += 1;
-        }
-        if q != 0 && self.pad {
-            return Err(CorruptInputError(src.len()));
-        }
-        finish(&mut out, &quad, q, &last_pos)?;
-        Ok(out)
-    }
-}
-
-fn finish(
-    out: &mut Vec<u8>,
-    quad: &[u8; 4],
-    q: usize,
-    pos: &[usize; 4],
-) -> Result<(), CorruptInputError> {
-    match q {
-        0 => Ok(()),
-        1 => Err(CorruptInputError(pos[0])),
-        2 => {
-            out.push((quad[0] << 2) | (quad[1] >> 4));
-            Ok(())
-        }
-        _ => {
-            out.push((quad[0] << 2) | (quad[1] >> 4));
-            out.push((quad[1] << 4) | (quad[2] >> 2));
-            Ok(())
+            out.extend_from_slice(&bytes[..len - 1]);
+            if len < 4 {
+                return Ok(out);
+            }
         }
     }
 }
@@ -225,7 +216,7 @@ mod tests {
             STD_ENCODING.decode("Zg=").unwrap_err().to_string(),
             "illegal base64 data at input byte 3"
         );
-        assert_eq!(STD_ENCODING.decode("Zg").unwrap_err(), CorruptInputError(2));
+        assert_eq!(STD_ENCODING.decode("Zg").unwrap_err(), CorruptInputError(0));
         assert_eq!(
             STD_ENCODING.decode("Z!==").unwrap_err(),
             CorruptInputError(1)
@@ -237,6 +228,42 @@ mod tests {
         assert_eq!(RAW_STD_ENCODING.decode("Zh").unwrap(), b"f");
         assert_eq!(STD_ENCODING.decode("Zm9=").unwrap(), b"fo");
         assert_eq!(STD_ENCODING.decode("Zm9v\nYmFy").unwrap(), b"foobar");
+    }
+
+    #[test]
+    fn decode_matches_go_exhaustively() {
+        // Digest of Go 1.26.12 results for every string up to 6 bytes over this alphabet, using
+        // StdEncoding and RawURLEncoding, each in default and Strict() mode.
+        let alphabet = b"Zh9=\n!";
+        let mut hash = crate::crypto::Sha256::new();
+        let mut count = 0;
+        for len in 0..=6u32 {
+            for x in 0..alphabet.len().pow(len) {
+                let mut v = x;
+                let s: Vec<u8> = (0..len)
+                    .map(|_| {
+                        let c = alphabet[v % alphabet.len()];
+                        v /= alphabet.len();
+                        c
+                    })
+                    .collect();
+                for enc in [STD_ENCODING, RAW_URL_ENCODING] {
+                    for result in [enc.decode(&s), enc.decode_strict(&s)] {
+                        count += 1;
+                        let line = match result {
+                            Ok(bytes) => format!("{}\n", hex_encode(bytes)),
+                            Err(err) => format!("E{}\n", err.0),
+                        };
+                        hash.update(line.as_bytes());
+                    }
+                }
+            }
+        }
+        assert_eq!(count, 223_948);
+        assert_eq!(
+            hex_encode(hash.finalize()),
+            "824b7f3c334e16ddf02e6ca50a31e7cafbd1fb7a460a91682775cfcaa61f26a9"
+        );
     }
 
     #[test]
