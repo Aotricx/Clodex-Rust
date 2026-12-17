@@ -40,11 +40,12 @@ Read its `OVERVIEW.md` (invariants), `ARCHITECTURE.md`, and the package you port
 - If you need a helper that another workstream also owns (e.g. `util`), keep it private to your
   module and mention it in your report; I will deduplicate at merge.
 
-## Build and test (use the 48-core dev server, not the laptop)
+## Build and test (use the remote build host, not the laptop)
     scripts/remote.sh cargo build --all-targets
     scripts/remote.sh cargo test --lib <module>::
     scripts/remote.sh cargo clippy --all-targets -- -D warnings
     scripts/remote.sh cargo fmt --check      # or run `cargo fmt` locally to format
 Finish condition for every module: its tests all pass, `cargo clippy --all-targets -- -D warnings`
-is clean, `cargo fmt --check` is clean. Commit on your branch with a clear message ending with
-`Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+is clean, `cargo fmt --check` is clean. Commit on your branch with a clear message. Commits are authored ONLY by the repo-configured
+identity (Aotricx): no `Co-Authored-By` trailers, no other names/emails/orgs anywhere in commits,
+code, comments or docs.
