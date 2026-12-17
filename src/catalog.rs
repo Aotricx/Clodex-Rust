@@ -1,7 +1,7 @@
 //! Port of Go package `internal/catalog`: the Codex model catalog, its on-disk cache, the
 //! embedded fallback, live discovery and the resolution order between them.
 
-mod decode;
+pub(crate) mod decode;
 mod discovery;
 #[cfg(test)]
 mod tests;

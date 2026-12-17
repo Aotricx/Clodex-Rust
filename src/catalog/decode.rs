@@ -7,7 +7,7 @@ use crate::json::{self, Raw, Value};
 use crate::util::from_unix;
 
 /// Where one struct field's value is stored, and its Go type.
-pub(super) enum Slot<'a> {
+pub(crate) enum Slot<'a> {
     Str(&'a mut String),
     /// Go `int`.
     Int(&'a mut i64),
@@ -27,7 +27,7 @@ pub(super) enum Slot<'a> {
 }
 
 /// A slice of one of the catalog's small structs.
-pub(super) trait StructList {
+pub(crate) trait StructList {
     /// Go's element type, e.g. "catalog.ReasoningLevel".
     fn go_type(&self) -> &'static str;
     /// Go's struct name, e.g. "ReasoningLevel".
@@ -40,7 +40,7 @@ pub(super) trait StructList {
 }
 
 /// The first error of a decode. Go keeps decoding after a type mismatch and reports the first.
-pub(super) struct Errors(Option<String>);
+pub(crate) struct Errors(Option<String>);
 
 impl Errors {
     pub fn new() -> Errors {
@@ -71,7 +71,7 @@ fn fold(name: &str) -> String {
 /// Go `json.Unmarshal(raw, &structValue)`. `raw` is one valid JSON value.
 /// `struct_name` is Go's struct type name as error contexts print it ("" when anonymous);
 /// `go_type` is the full type for a non-object value.
-pub(super) fn decode_struct(
+pub(crate) fn decode_struct(
     raw: &str,
     struct_name: &str,
     go_type: &str,
@@ -263,7 +263,7 @@ fn decode_field(
 }
 
 /// Go `time.Time.UnmarshalJSON`: no string unescaping, then `time.Parse(time.RFC3339, ..)`.
-pub(super) fn unmarshal_time(raw: &str) -> Result<SystemTime, String> {
+pub(crate) fn unmarshal_time(raw: &str) -> Result<SystemTime, String> {
     let bytes = raw.as_bytes();
     if bytes.len() < 2 || bytes[0] != b'"' || bytes[bytes.len() - 1] != b'"' {
         return Err("Time.UnmarshalJSON: input is not a JSON string".into());
@@ -334,7 +334,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// Go `time.Parse(time.RFC3339, value)`, returning the instant or Go's `*ParseError` text.
-pub(super) fn parse_rfc3339(value: &str) -> Result<SystemTime, String> {
+pub(crate) fn parse_rfc3339(value: &str) -> Result<SystemTime, String> {
     let all = value;
     let cannot = |value_elem: &[u8], layout_elem: &str| {
         format!(
