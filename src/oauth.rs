@@ -128,6 +128,8 @@ pub enum OAuthError {
     Canceled,
     /// Device polling ran out of time (wraps Go `context.DeadlineExceeded`).
     DeviceTimeout(Duration),
+    /// The network or the per-request limit timed out (matches Go `context.DeadlineExceeded`).
+    Timeout(String),
     /// The browser opener failed.
     OpenBrowser(BoxError),
     /// The login's authorization-code exchange failed.
@@ -162,7 +164,10 @@ impl OAuthError {
 
     /// Go `errors.Is(err, context.DeadlineExceeded)`.
     pub fn is_deadline_exceeded(&self) -> bool {
-        matches!(self.innermost(), OAuthError::DeviceTimeout(_))
+        matches!(
+            self.innermost(),
+            OAuthError::DeviceTimeout(_) | OAuthError::Timeout(_)
+        )
     }
 }
 
@@ -181,7 +186,7 @@ impl fmt::Display for OAuthError {
             OAuthError::Exchange(error) => {
                 write!(f, "exchange OAuth authorization code: {error}")
             }
-            OAuthError::Message(text) => f.write_str(text),
+            OAuthError::Timeout(text) | OAuthError::Message(text) => f.write_str(text),
         }
     }
 }
@@ -534,9 +539,15 @@ impl Client {
             .cancel(context.cancel);
         request.deadline = context.deadline.map(|(at, _)| at);
         let client = self.http_client.clone().unwrap_or_else(default_http_client);
-        client
-            .send(request)
-            .map_err(|error| context.check().err().unwrap_or_else(|| failed(error)))
+        client.send(request).map_err(|error| {
+            context.check().err().unwrap_or_else(|| {
+                if error.is_timeout() {
+                    OAuthError::Timeout(format!("{operation}: {error}"))
+                } else {
+                    failed(error)
+                }
+            })
+        })
     }
 
     fn endpoint(&self, path: &str) -> Result<Url, OAuthError> {
@@ -607,11 +618,12 @@ fn decode_response<T: FromJson>(
     let decoded = match result {
         Ok(()) => decode_json(&data),
         Err(error) => {
-            if matches!(
-                body_error_kind(&error),
-                http::ErrorKind::Cancelled | http::ErrorKind::Timeout
-            ) {
+            let kind = body_error_kind(&error);
+            if matches!(kind, http::ErrorKind::Cancelled | http::ErrorKind::Timeout) {
                 context.check()?;
+            }
+            if kind == http::ErrorKind::Timeout {
+                return Err(OAuthError::Timeout(format!("{operation}: {error}")));
             }
             Err(error.to_string())
         }

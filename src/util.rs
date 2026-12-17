@@ -296,12 +296,16 @@ pub fn unix_parts(t: SystemTime) -> (i64, u32) {
     }
 }
 
-/// Builds a timestamp from Unix seconds and nanoseconds.
+/// Builds a timestamp from Unix seconds and nanoseconds. Windows has no times before 1601;
+/// earlier ones (such as [`zero_time`]) become that limit there.
 pub fn from_unix(secs: i64, nanos: u32) -> SystemTime {
+    const WINDOWS_EPOCH: Duration = Duration::from_secs(11_644_473_600);
     if secs >= 0 {
-        UNIX_EPOCH + Duration::new(secs as u64, nanos)
-    } else {
-        UNIX_EPOCH - Duration::from_secs(secs.unsigned_abs()) + Duration::from_nanos(nanos.into())
+        return UNIX_EPOCH + Duration::new(secs as u64, nanos);
+    }
+    match UNIX_EPOCH.checked_sub(Duration::from_secs(secs.unsigned_abs())) {
+        Some(t) => t + Duration::from_nanos(nanos.into()),
+        None => UNIX_EPOCH - WINDOWS_EPOCH,
     }
 }
 
