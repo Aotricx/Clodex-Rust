@@ -1228,6 +1228,31 @@ fn rejected_upload_stops_at_socket_backpressure() {
     let mut stream = TcpStream::connect(server.address()).unwrap();
     stream.set_write_timeout(Some(3 * SECOND)).unwrap();
     stream.set_read_timeout(Some(3 * SECOND)).unwrap();
+    // Windows completes a large blocking send once it is copied into the
+    // kernel, before the peer has read anything. A zero send buffer makes the
+    // send wait for acknowledgement, as Unix blocking sends do once full.
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        #[link(name = "ws2_32")]
+        unsafe extern "system" {
+            fn setsockopt(s: usize, level: i32, name: i32, value: *const u8, len: i32) -> i32;
+        }
+        const SOL_SOCKET: i32 = 0xffff;
+        const SO_SNDBUF: i32 = 0x1001;
+        let zero = 0i32.to_ne_bytes();
+        // SAFETY: live socket and a 4-byte option value.
+        let status = unsafe {
+            setsockopt(
+                stream.as_raw_socket() as usize,
+                SOL_SOCKET,
+                SO_SNDBUF,
+                zero.as_ptr(),
+                4,
+            )
+        };
+        assert_eq!(status, 0);
+    }
     let size = 32 << 20;
     write!(
         stream,
