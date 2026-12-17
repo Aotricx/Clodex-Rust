@@ -430,7 +430,8 @@ fn binds_ipv4_loopback_and_shuts_down() {
     let a = rx.recv_timeout(Duration::from_secs(2)).unwrap();
     assert_eq!(a.ip().to_string(), "127.0.0.1");
     assert_ne!(a.port(), 0);
-    let res = http::Client::default()
+    let original = listener_inode(a);
+    let res = http::Client::new(http::Transport::new(Default::default()))
         .send(http::Request::new("GET", &format!("http://{a}/")).unwrap())
         .unwrap();
     assert_eq!(res.status, 200);
@@ -440,7 +441,77 @@ fn binds_ipv4_loopback_and_shuts_down() {
         .recv_timeout(Duration::from_secs(2))
         .unwrap()
         .unwrap();
-    assert!(std::net::TcpStream::connect_timeout(&a, Duration::from_millis(50)).is_err())
+    assert!(
+        listener_closed(a, original),
+        "original listener at {a} still accepts after shutdown"
+    );
+}
+
+// An ephemeral address is not a listener identity. On Linux /proc lists the
+// socket inode in column 10, and 0A is TCP_LISTEN. If procfs is unavailable
+// we still require a refused TCP connection.
+#[cfg(target_os = "linux")]
+fn listener_inode(address: SocketAddr) -> Option<u64> {
+    let std::net::IpAddr::V4(ip) = address.ip() else {
+        return None;
+    };
+    let local = format!(
+        "{:08X}:{:04X}",
+        u32::from_ne_bytes(ip.octets()),
+        address.port()
+    );
+    std::fs::read_to_string("/proc/net/tcp")
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            let mut columns = line.split_whitespace();
+            if columns.nth(1)? != local || columns.nth(1)? != "0A" {
+                return None;
+            }
+            columns.nth(5)?.parse().ok()
+        })
+}
+#[cfg(not(target_os = "linux"))]
+fn listener_inode(_: SocketAddr) -> Option<u64> {
+    None
+}
+
+fn listener_closed(address: SocketAddr, original: Option<u64>) -> bool {
+    // A concurrent fork can hold the descriptor until exec, even with
+    // SOCK_CLOEXEC. Bound the entire check by the original 50 ms budget.
+    let deadline = std::time::Instant::now() + Duration::from_millis(50);
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        if left.is_zero() {
+            break;
+        }
+        if std::net::TcpStream::connect_timeout(&address, left).is_err() {
+            return true;
+        }
+        if let Some(id) = original
+            && let Some(current) = listener_inode(address)
+            && id != current
+        {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    false
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn shutdown_probe_distinguishes_a_rebound_port() {
+    let first = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = first.local_addr().unwrap();
+    let Some(id) = listener_inode(address) else {
+        return;
+    };
+    assert!(!listener_closed(address, Some(id)));
+    drop(first);
+    let replacement = TcpListener::bind(address).unwrap();
+    assert_ne!(listener_inode(address), Some(id));
+    assert!(listener_closed(address, Some(id)));
+    drop(replacement);
 }
 #[test]
 fn unlimited_read_timeout_for_sse() {
