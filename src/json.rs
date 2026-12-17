@@ -1056,6 +1056,167 @@ pub fn obj<const N: usize>(pairs: [(&str, Value); N]) -> Value {
     Value::Object(m)
 }
 
+/// Failure framing the next value of a stream (Go `json.Decoder.Decode`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DecodeError {
+    /// Only whitespace remained (`io.EOF`).
+    Eof,
+    /// Input ended inside a value (`io.ErrUnexpectedEOF`).
+    UnexpectedEof,
+    /// A syntax error with Go's message.
+    Syntax(Error),
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DecodeError::Eof => f.write_str("EOF"),
+            DecodeError::UnexpectedEof => f.write_str("unexpected EOF"),
+            DecodeError::Syntax(err) => fmt::Display::fmt(err, f),
+        }
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+/// Frames the next JSON value of a fully buffered stream starting at `start`, the way Go's
+/// `json.Decoder.Decode` does once the reader reports EOF. Returns `(value_start, value_end)`;
+/// the caller continues from `value_end` for the next value.
+pub fn decode_next(input: impl AsRef<[u8]>, start: usize) -> Result<(usize, usize), DecodeError> {
+    let b = input.as_ref();
+    let mut p = Parser {
+        b,
+        i: start,
+        depth: 0,
+    };
+    p.ws();
+    if p.i >= b.len() {
+        return Err(DecodeError::Eof);
+    }
+    let value_start = p.i;
+    match p.value(false) {
+        Ok(_) => Ok((value_start, p.i)),
+        Err(err) if err.offset >= b.len() && err.msg == "unexpected end of JSON input" => {
+            Err(DecodeError::UnexpectedEof)
+        }
+        Err(err) => Err(DecodeError::Syntax(err)),
+    }
+}
+
+/// Go struct-field key matching for `json.Unmarshal` into a struct: an exact match, or a
+/// case-insensitive match under Go's folding (`foldName`). `field` must be ASCII.
+pub fn field_name_matches(key: &str, field: &str) -> bool {
+    if key == field {
+        return true;
+    }
+    let mut key_chars = key.chars();
+    for f in field.chars() {
+        let Some(k) = key_chars.next() else {
+            return false;
+        };
+        let folded = match k {
+            '\u{17F}' => 'S',
+            '\u{212A}' => 'K',
+            '\u{130}' | '\u{131}' => 'I',
+            _ if k.is_ascii() => k.to_ascii_uppercase(),
+            _ => return false,
+        };
+        if folded != f.to_ascii_uppercase() {
+            return false;
+        }
+    }
+    key_chars.next().is_none()
+}
+
+/// The raw value Go `json.Unmarshal` assigns to struct field `field` from an object's members
+/// (from [`split_object`]): the last member whose key matches under [`field_name_matches`].
+pub fn struct_field<'a>(members: &'a [(String, Raw)], field: &str) -> Option<&'a Raw> {
+    members
+        .iter()
+        .rev()
+        .find(|(key, _)| field_name_matches(key, field))
+        .map(|(_, value)| value)
+}
+
+/// Go `*json.UnmarshalTypeError` for a scalar target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnmarshalTypeError {
+    /// Go's description of the JSON value ("string", "number 1.5", "object", ...).
+    pub value: String,
+    /// The Go target type ("string", "int64", "float64", "bool").
+    pub target: &'static str,
+}
+
+impl fmt::Display for UnmarshalTypeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "json: cannot unmarshal {} into Go value of type {}",
+            self.value, self.target
+        )
+    }
+}
+
+impl std::error::Error for UnmarshalTypeError {}
+
+fn scalar_type_error(value: &Value, target: &'static str) -> UnmarshalTypeError {
+    let value = match value {
+        Value::Number(n) => format!("number {}", n.as_str()),
+        other => other.kind().to_string(),
+    };
+    UnmarshalTypeError { value, target }
+}
+
+fn parse_raw_scalar(raw: &str, target: &'static str) -> Result<Value, UnmarshalTypeError> {
+    parse(raw).map_err(|_| UnmarshalTypeError {
+        value: "invalid JSON".to_string(),
+        target,
+    })
+}
+
+/// Go `json.Unmarshal(raw, &s)` for `s string`: `Ok(None)` for `null` (Go leaves the target
+/// unchanged), the decoded string, or a type error for any other kind.
+pub fn unmarshal_string(raw: &str) -> Result<Option<String>, UnmarshalTypeError> {
+    match parse_raw_scalar(raw, "string")? {
+        Value::Null => Ok(None),
+        Value::String(s) => Ok(Some(s)),
+        other => Err(scalar_type_error(&other, "string")),
+    }
+}
+
+/// Go `json.Unmarshal` into an `int64` (integer literals only; overflow is an error).
+pub fn unmarshal_i64(raw: &str) -> Result<Option<i64>, UnmarshalTypeError> {
+    match parse_raw_scalar(raw, "int64")? {
+        Value::Null => Ok(None),
+        Value::Number(n) => match n.as_i64() {
+            Some(v) => Ok(Some(v)),
+            None => Err(scalar_type_error(&Value::Number(n), "int64")),
+        },
+        other => Err(scalar_type_error(&other, "int64")),
+    }
+}
+
+/// Go `json.Unmarshal` into a `float64` (out-of-range values are an error).
+pub fn unmarshal_f64(raw: &str) -> Result<Option<f64>, UnmarshalTypeError> {
+    match parse_raw_scalar(raw, "float64")? {
+        Value::Null => Ok(None),
+        Value::Number(n) => match n.as_f64() {
+            Some(v) => Ok(Some(v)),
+            None => Err(scalar_type_error(&Value::Number(n), "float64")),
+        },
+        other => Err(scalar_type_error(&other, "float64")),
+    }
+}
+
+/// Go `json.Unmarshal` into a `bool`.
+pub fn unmarshal_bool(raw: &str) -> Result<Option<bool>, UnmarshalTypeError> {
+    match parse_raw_scalar(raw, "bool")? {
+        Value::Null => Ok(None),
+        Value::Bool(b) => Ok(Some(b)),
+        other => Err(scalar_type_error(&other, "bool")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1201,5 +1362,65 @@ mod tests {
         m.insert("B", 3);
         m.sort_keys();
         assert_eq!(to_string(&Value::Object(m)), r#"{"B":3,"a":2,"b":1}"#);
+    }
+
+    #[test]
+    fn decode_next_frames_like_go_decoder() {
+        assert_eq!(decode_next(b"", 0), Err(DecodeError::Eof));
+        assert_eq!(decode_next(b" \n", 0), Err(DecodeError::Eof));
+        assert_eq!(
+            decode_next(br#"{"model":"#, 0),
+            Err(DecodeError::UnexpectedEof)
+        );
+        assert_eq!(decode_next(b"tru", 0), Err(DecodeError::UnexpectedEof));
+        assert_eq!(decode_next(b" {} {}", 0), Ok((1, 3)));
+        assert_eq!(decode_next(b" {} {}", 3), Ok((4, 6)));
+        assert_eq!(decode_next(b"123x", 0), Ok((0, 3)));
+        assert_eq!(
+            decode_next(b"{} x", 2).unwrap_err().to_string(),
+            "invalid character 'x' looking for beginning of value"
+        );
+        assert_eq!(
+            decode_next(b"{x", 0).unwrap_err().to_string(),
+            "invalid character 'x' looking for beginning of object key string"
+        );
+    }
+
+    #[test]
+    fn struct_field_matching_folds_like_go() {
+        assert!(field_name_matches("delta", "delta"));
+        assert!(field_name_matches("Delta", "delta"));
+        assert!(field_name_matches("\u{17F}equence", "sequence"));
+        assert!(!field_name_matches("deltas", "delta"));
+        let members = split_object(r#"{"delta":"a","DELTA":"b","x":1}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(struct_field(&members, "delta").unwrap().as_str(), r#""b""#);
+        assert!(struct_field(&members, "item").is_none());
+    }
+
+    #[test]
+    fn scalar_unmarshal_follows_go_null_and_type_rules() {
+        assert_eq!(
+            unmarshal_string(r#""a\u00e9""#),
+            Ok(Some("a\u{e9}".to_string()))
+        );
+        assert_eq!(unmarshal_string("null"), Ok(None));
+        assert_eq!(
+            unmarshal_string("1").unwrap_err().to_string(),
+            "json: cannot unmarshal number 1 into Go value of type string"
+        );
+        assert_eq!(
+            unmarshal_i64("999999999999999999"),
+            Ok(Some(999_999_999_999_999_999))
+        );
+        assert!(unmarshal_i64("1.5").is_err());
+        assert!(unmarshal_i64("99999999999999999999").is_err());
+        assert_eq!(unmarshal_i64("null"), Ok(None));
+        assert_eq!(unmarshal_f64("0.25"), Ok(Some(0.25)));
+        assert!(unmarshal_f64("1e400").is_err());
+        assert!(unmarshal_f64("\"1\"").is_err());
+        assert_eq!(unmarshal_bool("true"), Ok(Some(true)));
+        assert!(unmarshal_bool("\"true\"").is_err());
     }
 }
