@@ -1026,3 +1026,47 @@ fn reject_unsolicited_certificate_extensions_and_invalid_requests() {
         Alert::DECODE_ERROR
     );
 }
+
+#[test]
+fn fuzz_der_and_certificates() {
+    for cert in chain("chatgpt.com") {
+        super::exercise_decoder(cert.der(), 512, |input| {
+            let mut reader = super::der::Der::new(input);
+            while reader.read().is_ok() {}
+            let _ = Certificate::from_der(input);
+            let _ = super::x509::parse_spki(input);
+            let _ = super::pem::parse_pem(input);
+        });
+    }
+}
+
+#[test]
+fn fuzz_records_and_handshake_messages() {
+    let (sh, flight) = simple_records();
+    super::exercise_decoder(&sh[9..], 1024, |input| {
+        let _ = super::handshake::parse_client_hello(input);
+        let _ = super::handshake::parse_server_hello(input);
+        let _ = super::handshake::parse_extensions(input);
+    });
+    let params = simple_params();
+    super::exercise_decoder(&[sh, flight.clone()].concat(), 64, |input| {
+        let _ = client_handshake(
+            Mock::new(input.to_vec()),
+            "server",
+            &insecure_config(),
+            HelloParams {
+                random: params.random,
+                session_id: Vec::new(),
+                x25519_secret: params.x25519_secret,
+                p256_secret: params.p256_secret,
+                client_hello_overrides: params.client_hello_overrides.clone(),
+            },
+        );
+    });
+    let secret = simple_secret("s hs traffic");
+    super::exercise_decoder(&flight, 256, |input| {
+        if let Some((header, body)) = input.split_at_checked(5) {
+            let _ = RecordCipher::new(CipherSuite::Aes128GcmSha256, &secret).open(header, body);
+        }
+    });
+}

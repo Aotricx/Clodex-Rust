@@ -264,3 +264,27 @@ pub fn connect_over<S: io::Read + io::Write>(
 ) -> Result<TlsStream<S>, Error> {
     conn::client_handshake(stream, server_name, config, conn::HelloParams::random())
 }
+
+/// Repeatable parser corpus with random bytes, truncations and sparse bit flips.
+#[cfg(test)]
+pub(crate) fn exercise_decoder(seed: &[u8], rounds: usize, mut decode: impl FnMut(&[u8])) {
+    let mut state = 0xa3bd_17e0_76af_21c9u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state as usize
+    };
+    decode(&[]);
+    decode(seed);
+    for _ in 0..rounds {
+        let random: Vec<u8> = (0..next() % 512).map(|_| next() as u8).collect();
+        decode(&random);
+        let mut changed = seed.to_vec();
+        for _ in 0..=next() % 8 {
+            changed[next() % seed.len()] ^= 1 << (next() % 8);
+        }
+        decode(&changed);
+        decode(&changed[..next() % seed.len()]);
+    }
+}

@@ -1510,4 +1510,16 @@ mod security_tests {
             assert!(validate(&r).is_err());
         }
     }
+
+    #[test]
+    fn fuzz_response_heads_and_framing() {
+        let seed = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nX: ok\r\n\r\n";
+        crate::tls::exercise_decoder(seed, 2048, |mut input| {
+            if let Ok(head) = read_response_head(&mut input) {
+                let _ = content_length(&head.headers);
+                let mut framer = Framer::chunked();
+                while let Ok(1..) = framer.read(&mut input, &mut [0; 32]) {}
+            }
+        });
+    }
 }
