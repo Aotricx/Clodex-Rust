@@ -20,6 +20,7 @@ pub(crate) struct RecordCipher {
     aead: Box<dyn Aead + Send + Sync>,
     iv: [u8; 12],
     seq: u64,
+    limit: u64,
 }
 
 /// Failure to open a protected record.
@@ -31,7 +32,7 @@ pub(crate) enum OpenError {
     Overflow,
     /// No non-zero content type byte (unexpected_message).
     NoContentType,
-    /// The 64-bit sequence number would wrap.
+    /// The traffic key has reached its usage limit.
     SequenceExhausted,
 }
 
@@ -42,6 +43,12 @@ impl RecordCipher {
             aead: suite.aead(&key),
             iv,
             seq: 0,
+            // RFC 8446 §5.5 allows 2^24.5 full-size GCM records. Fail closed
+            // at a conservative whole power of two unless keys rotate first.
+            limit: match suite {
+                CipherSuite::Chacha20Poly1305Sha256 => u64::MAX,
+                _ => 1 << 24,
+            },
         }
     }
 
@@ -55,8 +62,10 @@ impl RecordCipher {
 
     /// Protects one fragment (at most 2^14 bytes) and returns the complete record.
     pub fn seal(&mut self, content_type: u8, fragment: &[u8]) -> Result<Vec<u8>, OpenError> {
-        debug_assert!(fragment.len() <= MAX_PLAINTEXT);
-        if self.seq == u64::MAX {
+        if fragment.len() > MAX_PLAINTEXT {
+            return Err(OpenError::Overflow);
+        }
+        if self.seq >= self.limit {
             return Err(OpenError::SequenceExhausted);
         }
         let mut inner = Vec::with_capacity(fragment.len() + 1);
@@ -76,7 +85,7 @@ impl RecordCipher {
     /// Removes protection from a record (`header` is the 5-byte record header) and returns
     /// (inner content type, content).
     pub fn open(&mut self, header: &[u8], body: &[u8]) -> Result<(u8, Vec<u8>), OpenError> {
-        if self.seq == u64::MAX {
+        if self.seq >= self.limit {
             return Err(OpenError::SequenceExhausted);
         }
         if body.len() < TAG_LEN {
@@ -87,14 +96,15 @@ impl RecordCipher {
             .open(&self.nonce(), header, body)
             .ok_or(OpenError::BadMac)?;
         self.seq += 1;
+        // The inner plaintext limit includes padding and the content type.
+        if pt.len() > MAX_PLAINTEXT + 1 {
+            return Err(OpenError::Overflow);
+        }
         let Some(pos) = pt.iter().rposition(|&b| b != 0) else {
             return Err(OpenError::NoContentType);
         };
         let ct = pt[pos];
         pt.truncate(pos);
-        if pt.len() > MAX_PLAINTEXT {
-            return Err(OpenError::Overflow);
-        }
         Ok((ct, pt))
     }
 }
@@ -107,4 +117,42 @@ pub(crate) fn plaintext_record(content_type: u8, legacy_version: u16, fragment: 
     rec.extend_from_slice(&(fragment.len() as u16).to_be_bytes());
     rec.extend_from_slice(fragment);
     rec
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn per_key_usage_limits_apply_in_both_directions() {
+        for suite in CipherSuite::ALL {
+            let secret = vec![0; suite.hash().output_len()];
+            let mut tx = RecordCipher::new(suite, &secret);
+            let mut rx = RecordCipher::new(suite, &secret);
+            let last = if suite == CipherSuite::Chacha20Poly1305Sha256 {
+                u64::MAX - 1
+            } else {
+                (1 << 24) - 1
+            };
+            tx.seq = last;
+            rx.seq = last;
+            let rec = tx.seal(23, b"last").unwrap();
+            assert_eq!(rx.open(&rec[..5], &rec[5..]).unwrap().1, b"last");
+            assert_eq!(tx.seal(23, b""), Err(OpenError::SequenceExhausted));
+            assert_eq!(
+                rx.open(&rec[..5], &rec[5..]),
+                Err(OpenError::SequenceExhausted)
+            );
+        }
+    }
+
+    #[test]
+    fn padding_counts_toward_inner_plaintext_limit() {
+        let mut cipher = RecordCipher::new(CipherSuite::Aes128GcmSha256, &[0; 32]);
+        let mut inner = vec![0; MAX_PLAINTEXT + 2];
+        inner[0] = CT_APPLICATION_DATA;
+        let header = [23, 3, 3, 0x40, 18];
+        let body = cipher.aead.seal(&cipher.nonce(), &header, &inner);
+        assert_eq!(cipher.open(&header, &body), Err(OpenError::Overflow));
+    }
 }
