@@ -14,6 +14,7 @@ pub mod encoding;
 pub mod engine;
 pub mod failure;
 pub mod fixtures;
+pub mod http;
 pub mod json;
 pub mod launcher;
 pub mod model;

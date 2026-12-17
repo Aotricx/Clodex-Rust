@@ -1,0 +1,412 @@
+//! TCP plumbing under the HTTP client: dialing, TLS hook, SOCKS5, keepalive.
+
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::client::Connector;
+use super::url::Userinfo;
+
+/// Go's `Dialer.FallbackDelay`: the head start of the preferred address
+/// family (RFC 8305 "Happy Eyeballs").
+const FALLBACK_DELAY: Duration = Duration::from_millis(300);
+
+/// A byte stream running over a TCP socket, possibly through TLS layers. The
+/// socket is used for timeouts, shutdown and liveness checks.
+pub trait Stream: Read + Write + Send {
+    fn socket(&self) -> &TcpStream;
+}
+
+impl Stream for TcpStream {
+    fn socket(&self) -> &TcpStream {
+        self
+    }
+}
+
+impl Stream for Box<dyn Stream> {
+    fn socket(&self) -> &TcpStream {
+        (**self).socket()
+    }
+}
+
+/// Plain TCP only: `https` requests fail. Useful for loopback tests.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TcpConnector;
+
+impl Connector for TcpConnector {
+    fn start_tls(&self, _: Box<dyn Stream>, _: &str) -> io::Result<Box<dyn Stream>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "TLS is not available",
+        ))
+    }
+}
+
+/// The connector behind [`Transport::new`](super::Transport::new).
+///
+/// `https` fails until `crate::tls` is merged. To enable it, replace the body
+/// of `start_tls` and give the TLS stream access to its socket:
+///
+/// ```ignore
+/// fn start_tls(&self, stream: Box<dyn Stream>, name: &str) -> io::Result<Box<dyn Stream>> {
+///     let config = tls::Config::with_alpn(["http/1.1"]);
+///     Ok(Box::new(tls::connect_over(stream, name, &config)?))
+/// }
+///
+/// impl<S: Stream> Stream for tls::TlsStream<S> {
+///     fn socket(&self) -> &TcpStream {
+///         self.get_ref().socket()
+///     }
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DefaultConnector;
+
+impl Connector for DefaultConnector {
+    fn start_tls(&self, stream: Box<dyn Stream>, name: &str) -> io::Result<Box<dyn Stream>> {
+        TcpConnector.start_tls(stream, name)
+    }
+}
+
+/// Go `net.JoinHostPort`.
+pub(super) fn join_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+/// An I/O error's text as Go prints the same system error.
+pub(super) fn go_message(e: &io::Error) -> String {
+    let text = match e.kind() {
+        io::ErrorKind::ConnectionRefused => "connection refused",
+        io::ErrorKind::ConnectionReset => "connection reset by peer",
+        io::ErrorKind::ConnectionAborted => "software caused connection abort",
+        io::ErrorKind::BrokenPipe => "broken pipe",
+        io::ErrorKind::HostUnreachable => "no route to host",
+        io::ErrorKind::NetworkUnreachable => "network is unreachable",
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "i/o timeout",
+        _ => return e.to_string(),
+    };
+    // Keep custom messages; translate only system errors and bare kinds.
+    match e.get_ref() {
+        Some(inner) => inner.to_string(),
+        None => text.to_string(),
+    }
+}
+
+/// Resolves and connects like Go's `net.Dialer`: addresses in order, the
+/// second address family racing the first after a short delay.
+pub(super) fn dial(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+    let host = host.split('%').next().unwrap_or(host);
+    let addresses: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map(Iterator::collect)
+        .unwrap_or_default();
+    let Some(first) = addresses.first().copied() else {
+        return Err(io::Error::other(format!(
+            "dial tcp: lookup {host}: no such host"
+        )));
+    };
+    let deadline = (!timeout.is_zero())
+        .then(|| Instant::now().checked_add(timeout))
+        .flatten();
+    let (primary, fallback): (Vec<_>, Vec<_>) = addresses
+        .into_iter()
+        .partition(|address| address.is_ipv4() == first.is_ipv4());
+    let stream = if fallback.is_empty() {
+        dial_each(&primary, deadline)
+    } else {
+        race(primary, fallback, deadline)
+    }?;
+    let _ = stream.set_nodelay(true);
+    enable_keepalive(&stream);
+    Ok(stream)
+}
+
+fn race(
+    primary: Vec<SocketAddr>,
+    fallback: Vec<SocketAddr>,
+    deadline: Option<Instant>,
+) -> io::Result<TcpStream> {
+    let (sender, receiver) = channel();
+    let start = |addresses: Vec<SocketAddr>, is_primary: bool| {
+        let sender = sender.clone();
+        thread::Builder::new()
+            .name("http-dial".into())
+            .spawn(move || {
+                let _ = sender.send((is_primary, dial_each(&addresses, deadline)));
+            })
+            .map(drop)
+    };
+    start(primary, true)?;
+    let mut fallback = Some(fallback);
+    let mut pending = 1;
+    let mut primary_error = None;
+    let mut last_error = None;
+    while pending > 0 {
+        let received = match &fallback {
+            Some(_) => receiver.recv_timeout(FALLBACK_DELAY),
+            None => receiver.recv().map_err(RecvTimeoutError::from),
+        };
+        match received {
+            Ok((_, Ok(stream))) => return Ok(stream),
+            Ok((is_primary, Err(e))) => {
+                pending -= 1;
+                *(if is_primary {
+                    &mut primary_error
+                } else {
+                    &mut last_error
+                }) = Some(e);
+            }
+            Err(_) => {}
+        }
+        if let Some(addresses) = fallback.take() {
+            start(addresses, false)?;
+            pending += 1;
+        }
+    }
+    // Go reports the preferred family's error.
+    Err(primary_error
+        .or(last_error)
+        .unwrap_or_else(|| io::Error::other("dial tcp: connection attempt failed")))
+}
+
+fn dial_each(addresses: &[SocketAddr], deadline: Option<Instant>) -> io::Result<TcpStream> {
+    let mut first_error = None;
+    for (i, address) in addresses.iter().enumerate() {
+        let result = match deadline {
+            None => TcpStream::connect(address),
+            Some(deadline) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                // Share the time between the remaining addresses, at least
+                // two seconds each, as Go's `partialDeadline` does.
+                let share = left / (addresses.len() - i) as u32;
+                let share = share.max(Duration::from_secs(2)).min(left);
+                if share.is_zero() {
+                    Err(io::ErrorKind::TimedOut.into())
+                } else {
+                    TcpStream::connect_timeout(address, share)
+                }
+            }
+        };
+        match result {
+            Ok(stream) => return Ok(stream),
+            Err(e) => {
+                let reason = match e.kind() {
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "i/o timeout".into(),
+                    _ => format!("connect: {}", go_message(&e)),
+                };
+                first_error.get_or_insert_with(|| {
+                    io::Error::new(e.kind(), format!("dial tcp {address}: {reason}"))
+                });
+            }
+        }
+    }
+    Err(first_error.unwrap_or_else(|| io::Error::other("dial tcp: missing address")))
+}
+
+/// Whether a read on an idle socket would return at once: the peer closed it
+/// or sent something unexpected.
+pub(super) fn is_readable(socket: &TcpStream) -> bool {
+    if socket.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let idle = matches!(socket.peek(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock);
+    socket.set_nonblocking(false).is_err() || !idle
+}
+
+/// Runs a blocking handshake on `stream`, cutting the socket after `limit`
+/// (zero: none). The flag reports whether time ran out.
+pub(super) fn with_watchdog(
+    stream: Box<dyn Stream>,
+    limit: Duration,
+    handshake: impl FnOnce(Box<dyn Stream>) -> io::Result<Box<dyn Stream>>,
+) -> (io::Result<Box<dyn Stream>>, bool) {
+    let socket = match stream.socket().try_clone() {
+        Ok(socket) if !limit.is_zero() => socket,
+        Ok(_) => return (handshake(stream), false),
+        Err(e) => return (Err(e), false),
+    };
+    let (done, expired) = channel::<()>();
+    let watchdog = thread::Builder::new()
+        .name("http-watchdog".into())
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let fired = expired.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
+            if fired {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+            fired
+        });
+    let result = handshake(stream);
+    drop(done);
+    let fired = watchdog.is_ok_and(|thread| thread.join().unwrap_or(false));
+    (result, fired)
+}
+
+/// SOCKS5 CONNECT (RFC 1928) with optional password authentication (RFC
+/// 1929). Names are resolved by the proxy, as in Go.
+pub(super) fn socks5_connect(
+    mut stream: Box<dyn Stream>,
+    host: &str,
+    port: u16,
+    user: Option<&Userinfo>,
+) -> io::Result<Box<dyn Stream>> {
+    let fail = |text: &str| io::Error::other(format!("socks connect: {text}"));
+    let short = |bytes: &[u8]| u8::try_from(bytes.len());
+    let methods: &[u8] = if user.is_some() { &[0, 2] } else { &[0] };
+    stream.write_all(&[&[5, methods.len() as u8], methods].concat())?;
+    stream.flush()?;
+    let mut reply = [0; 2];
+    stream.read_exact(&mut reply)?;
+    match (reply, user) {
+        ([5, 0], _) => {}
+        ([5, 2], Some(user)) => {
+            let name = user.username.as_bytes();
+            let password = user.password.as_deref().unwrap_or("").as_bytes();
+            let (Ok(name_len @ 1..), Ok(password_len)) = (short(name), short(password)) else {
+                return Err(fail("invalid username/password"));
+            };
+            let request = [&[1, name_len], name, &[password_len], password].concat();
+            stream.write_all(&request)?;
+            stream.flush()?;
+            stream.read_exact(&mut reply)?;
+            if reply != [1, 0] {
+                return Err(fail("username/password authentication failed"));
+            }
+        }
+        ([5, _], _) => return Err(fail("no acceptable authentication methods")),
+        _ => return Err(fail("unexpected protocol version")),
+    }
+    let mut request = vec![5, 1, 0];
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            request.push(1);
+            request.extend_from_slice(&ip.octets());
+        }
+        Ok(IpAddr::V6(ip)) => {
+            request.push(4);
+            request.extend_from_slice(&ip.octets());
+        }
+        Err(_) => {
+            let len = short(host.as_bytes()).map_err(|_| fail("FQDN too long"))?;
+            request.extend_from_slice(&[3, len]);
+            request.extend_from_slice(host.as_bytes());
+        }
+    }
+    request.extend_from_slice(&port.to_be_bytes());
+    stream.write_all(&request)?;
+    stream.flush()?;
+    let mut head = [0; 4];
+    stream.read_exact(&mut head)?;
+    if head[1] != 0 {
+        return Err(fail(match head[1] {
+            1 => "general SOCKS server failure",
+            2 => "connection not allowed by ruleset",
+            3 => "network unreachable",
+            4 => "host unreachable",
+            5 => "connection refused",
+            6 => "TTL expired",
+            7 => "command not supported",
+            8 => "address type not supported",
+            _ => "unknown code",
+        }));
+    }
+    let address_len = match head[3] {
+        1 => 4,
+        4 => 16,
+        3 => {
+            let mut len = [0];
+            stream.read_exact(&mut len)?;
+            usize::from(len[0])
+        }
+        _ => return Err(fail("unknown address type")),
+    };
+    stream.read_exact(&mut vec![0; address_len + 2])?;
+    Ok(stream)
+}
+
+/// Enables TCP keepalive (30s idle, 15s interval, 9 probes) so that a dead
+/// peer eventually fails a silent stream, as Go's dialer does. Best effort.
+#[cfg(unix)]
+fn enable_keepalive(stream: &TcpStream) {
+    use std::ffi::{c_int, c_void};
+    use std::os::fd::AsRawFd;
+
+    unsafe extern "C" {
+        fn setsockopt(
+            fd: c_int,
+            level: c_int,
+            name: c_int,
+            value: *const c_void,
+            len: u32,
+        ) -> c_int;
+    }
+    const IPPROTO_TCP: c_int = 6;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const OPTIONS: &[(c_int, c_int, c_int)] = &[
+        (1, 9, 1), // SOL_SOCKET, SO_KEEPALIVE
+        (IPPROTO_TCP, 4, 30),
+        (IPPROTO_TCP, 5, 15),
+        (IPPROTO_TCP, 6, 9),
+    ];
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    const OPTIONS: &[(c_int, c_int, c_int)] = &[
+        (0xffff, 8, 1), // SOL_SOCKET, SO_KEEPALIVE
+        (IPPROTO_TCP, 0x10, 30),
+        (IPPROTO_TCP, 0x101, 15),
+        (IPPROTO_TCP, 0x102, 9),
+    ];
+    // The BSDs share these two values; their intervals stay at the default.
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
+    const OPTIONS: &[(c_int, c_int, c_int)] = &[(0xffff, 8, 1)];
+    for (level, name, value) in OPTIONS {
+        // SAFETY: `fd` is open for the duration of the call, and `value`
+        // points to a live c_int of the given length.
+        unsafe {
+            setsockopt(
+                stream.as_raw_fd(),
+                *level,
+                *name,
+                std::ptr::from_ref(value).cast(),
+                size_of::<c_int>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+fn enable_keepalive(stream: &TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+
+    #[link(name = "ws2_32")]
+    unsafe extern "system" {
+        fn setsockopt(s: usize, level: i32, name: i32, value: *const u8, len: i32) -> i32;
+    }
+    // (SOL_SOCKET, SO_KEEPALIVE), then TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_KEEPCNT.
+    for (level, name, value) in [(0xffff, 8, 1i32), (6, 3, 30), (6, 17, 15), (6, 16, 9)] {
+        // SAFETY: the socket is open for the duration of the call, and the
+        // value pointer is valid for the given length.
+        unsafe {
+            setsockopt(
+                stream.as_raw_socket() as usize,
+                level,
+                name,
+                std::ptr::from_ref(&value).cast(),
+                size_of::<i32>() as i32,
+            );
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn enable_keepalive(_: &TcpStream) {}
