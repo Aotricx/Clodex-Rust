@@ -843,6 +843,17 @@ impl Route {
 }
 
 fn validate(request: &Request) -> Result<(), Error> {
+    // Public request fields may have changed since URL parsing. Check before
+    // dialing, since CONNECT serializes the authority before origin TLS.
+    let unsafe_field = |value: &str| value.bytes().any(|b| b.is_ascii_control() || b == b' ');
+    if request.method.is_empty()
+        || !request.method.bytes().all(is_token_byte)
+        || unsafe_field(&request.url.host)
+        || request.host.as_deref().is_some_and(unsafe_field)
+        || unsafe_field(&request.url.request_uri())
+    {
+        return Err(invalid("net/http: invalid request line or host"));
+    }
     for (key, values) in &request.headers {
         if !valid_header_field_name(key) {
             let key = go_quote(key);
@@ -1478,5 +1489,25 @@ impl Read for ConnBody {
         buf[..n].copy_from_slice(&available[..n]);
         self.consume(n);
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn reject_request_injection_before_connect() {
+        for field in 0..4 {
+            let mut r = Request::new("GET", "https://example.com").unwrap();
+            let injected = "a\r\nInjected: yes".to_string();
+            match field {
+                0 => r.url.host = injected,
+                1 => r.host = Some(injected),
+                2 => r.url.raw_query = injected,
+                _ => r.method = injected,
+            }
+            assert!(validate(&r).is_err());
+        }
     }
 }
