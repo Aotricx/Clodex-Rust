@@ -635,3 +635,22 @@ fn callback_server_wire_format() {
     assert!(no_host.ends_with("\r\n\r\n400 Bad Request: missing required Host header"));
     assert!(nonsense.ends_with("\r\n\r\n400 Bad Request"));
 }
+
+/// Timing check (see PORTING.md, "Constant-time checks"): a near-miss `state` must take as long
+/// to reject when it differs in the first byte as when it differs in the last.
+#[test]
+#[ignore = "timing harness; run in release, see PORTING.md"]
+fn dudect_state_mismatch_first_vs_last_byte() {
+    crate::crypto::dudect::check(
+        "oauth state check 43B: mismatch byte 0 vs 42",
+        64,
+        |class, rng| {
+            let state = RAW_URL_ENCODING.encode(rng.bytes::<32>());
+            let mut other = state.clone().into_bytes();
+            let at = if class == 0 { 0 } else { other.len() - 1 };
+            other[at] = if other[at] == b'A' { b'B' } else { b'A' };
+            (state, String::from_utf8(other).unwrap())
+        },
+        |(expected, got)| state_matches(got, expected),
+    );
+}

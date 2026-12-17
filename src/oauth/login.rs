@@ -237,6 +237,12 @@ impl Drop for CallbackServer {
     }
 }
 
+/// Compares the callback's `state` with ours in time that does not depend on where they differ
+/// (only on their lengths, which are public), so the secret cannot be recovered byte by byte.
+fn state_matches(got: &str, expected: &str) -> bool {
+    crate::crypto::constant_time_eq(got.as_bytes(), expected.as_bytes())
+}
+
 /// Go `callbackHandler`.
 fn handle_callback(
     request: &ServerRequest,
@@ -252,7 +258,7 @@ fn handle_callback(
         return writer.error("Method Not Allowed", status::METHOD_NOT_ALLOWED);
     }
     let query = request.url.query();
-    if query.get("state") != expected_state {
+    if !state_matches(query.get("state"), expected_state) {
         return writer.error("State mismatch", status::BAD_REQUEST);
     }
     let fail = |writer: &mut ResponseWriter, title, message, error| {
