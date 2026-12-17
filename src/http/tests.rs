@@ -1111,7 +1111,13 @@ fn connect_proxy_tunnels_https() {
     });
     let client = proxied(&url.replace("//", "//user:pw@"), "HTTPS_PROXY");
     for _ in 0..2 {
-        let response = client.get("https://example.com/path").unwrap();
+        let mut request = Request::new("GET", "https://example.com/path")
+            .unwrap()
+            .header("Proxy-Authorization", "Basic private");
+        request
+            .headers
+            .insert_raw("proxy-authorization", vec!["Basic private".into()]);
+        let response = client.send(request).unwrap();
         assert_eq!(text(response), "tunnel");
     }
     assert_eq!(
@@ -1124,7 +1130,7 @@ fn connect_proxy_tunnels_https() {
     for _ in 0..2 {
         let head = receiver.recv().unwrap();
         assert!(head.starts_with("GET /path HTTP/1.1\r\nHost: example.com\r\n"));
-        assert!(!head.contains("Proxy-Authorization"));
+        assert!(!head.to_ascii_lowercase().contains("proxy-authorization"));
     }
 }
 

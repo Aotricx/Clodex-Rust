@@ -170,7 +170,7 @@ impl Headers {
     /// (canonical keys).
     pub(crate) fn write_subset(&self, out: &mut Vec<u8>, exclude: &[&str]) {
         for (key, values) in &self.map {
-            if exclude.contains(&key.as_str()) {
+            if exclude.iter().any(|name| key.eq_ignore_ascii_case(name)) {
                 continue;
             }
             for value in values {

@@ -7,7 +7,7 @@ use super::url::{Url, split_host_port};
 use crate::util::go_quote;
 
 /// Proxy configuration with the semantics of Go's `http.ProxyFromEnvironment`.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ProxyConfig {
     http: Option<Result<Url, String>>,
     https: Option<Result<Url, String>>,
@@ -29,6 +29,15 @@ struct Domain {
     suffix: String,
     port: String,
     match_host: bool,
+}
+
+impl std::fmt::Debug for ProxyConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyConfig")
+            .field("http_configured", &self.http.is_some())
+            .field("https_configured", &self.https.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ProxyConfig {
@@ -200,6 +209,12 @@ mod tests {
             Ok(None) => "direct".into(),
             Err(e) => e,
         }
+    }
+
+    #[test]
+    fn proxy_debug_omits_userinfo() {
+        let config = ProxyConfig::from_lookup(|_| Some("https://user:secret@proxy.example".into()));
+        assert!(!format!("{config:?}").contains("secret"));
     }
 
     /// Cases from Go's httpproxy tests.

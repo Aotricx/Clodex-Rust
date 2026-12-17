@@ -901,8 +901,16 @@ fn request_head(request: &Request, route: &Route, gzip: bool, close: bool) -> Ve
         "Content-Length",
         "Transfer-Encoding",
         "Trailer",
+        "Proxy-Authorization",
     ];
-    request.headers.write_subset(&mut out, EXCLUDED);
+    // Only a forwarding HTTP proxy may receive caller-provided proxy credentials.
+    // CONNECT authenticates separately, before the origin TLS session.
+    let excluded = if route.forwards().is_some_and(|proxy| proxy.user.is_none()) {
+        &EXCLUDED[..EXCLUDED.len() - 1]
+    } else {
+        EXCLUDED
+    };
+    request.headers.write_subset(&mut out, excluded);
     if gzip {
         out.extend_from_slice(b"Accept-Encoding: gzip\r\n");
     }
