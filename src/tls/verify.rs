@@ -1,0 +1,378 @@
+//! In-house certificate path building and validation (RFC 5280 section 6, web PKI profile),
+//! used on Linux/other Unix, for explicitly configured roots, and for `SSL_CERT_FILE` extras.
+
+use super::x509::{self, Certificate, KU_KEY_CERT_SIGN};
+use std::collections::HashMap;
+use std::net::IpAddr;
+
+/// Maximum certificates in a path (leaf + intermediates + root).
+const MAX_PATH_LEN: usize = 10;
+/// Upper bound on signature checks while searching, to bound work on hostile chains.
+const MAX_SIGNATURE_CHECKS: usize = 100;
+
+/// A set of trust anchors.
+#[derive(Clone, Debug, Default)]
+pub struct RootStore {
+    certs: Vec<Certificate>,
+    by_subject: HashMap<Vec<u8>, Vec<usize>>,
+}
+
+impl RootStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.certs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.certs.is_empty()
+    }
+
+    /// Adds a DER certificate. Duplicates are ignored.
+    pub fn add_der(&mut self, der: &[u8]) -> Result<(), x509::ParseError> {
+        let cert = Certificate::from_der(der)?;
+        self.add(cert);
+        Ok(())
+    }
+
+    /// Adds a parsed certificate. Duplicates are ignored.
+    pub fn add(&mut self, cert: Certificate) {
+        if let Some(idx) = self.by_subject.get(&cert.raw_subject)
+            && idx.iter().any(|&i| self.certs[i] == cert)
+        {
+            return;
+        }
+        self.by_subject
+            .entry(cert.raw_subject.clone())
+            .or_default()
+            .push(self.certs.len());
+        self.certs.push(cert);
+    }
+
+    /// Adds every parseable CERTIFICATE block in `pem`; returns how many were added.
+    pub fn add_pem(&mut self, pem: &[u8]) -> usize {
+        let before = self.certs.len();
+        for der in super::pem::parse_certificates_pem(pem) {
+            // Bundles sometimes carry certificates we cannot parse; skip them like Go does.
+            let _ = self.add_der(&der);
+        }
+        self.certs.len() - before
+    }
+
+    fn by_subject(&self, subject: &[u8]) -> impl Iterator<Item = &Certificate> {
+        self.by_subject
+            .get(subject)
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.certs[i])
+    }
+
+    pub fn contains(&self, cert: &Certificate) -> bool {
+        self.by_subject(&cert.raw_subject).any(|c| c == cert)
+    }
+}
+
+/// Why a chain was rejected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifyError {
+    /// The leaf does not match the server name.
+    Hostname(String),
+    /// A certificate is outside its validity window.
+    Expired(String),
+    /// No path to a trusted root.
+    UnknownAuthority(String),
+    /// Some other constraint failed (signature, EKU, CA flag, ...).
+    Invalid(String),
+}
+
+impl std::fmt::Display for VerifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VerifyError::Hostname(m)
+            | VerifyError::Expired(m)
+            | VerifyError::UnknownAuthority(m)
+            | VerifyError::Invalid(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for VerifyError {}
+
+/// Verifies `chain` (leaf first, then intermediates in any order) for `host` at Unix time
+/// `now` against `roots`. On success returns the validated path, leaf first, root last.
+pub fn verify_chain(
+    chain: &[Certificate],
+    roots: &RootStore,
+    host: &str,
+    now: i64,
+) -> Result<Vec<Certificate>, VerifyError> {
+    let leaf = chain
+        .first()
+        .ok_or_else(|| VerifyError::Invalid("tls: server sent no certificates".into()))?;
+    x509::verify_hostname(leaf, host).map_err(|e| VerifyError::Hostname(e.0))?;
+    check_validity(leaf, now)?;
+    check_leaf_usage(leaf)?;
+    if let Some(oid) = leaf.unhandled_critical.first() {
+        return Err(VerifyError::Invalid(format!(
+            "x509: unhandled critical extension {oid}"
+        )));
+    }
+
+    let mut search = Search {
+        intermediates: &chain[1..],
+        roots,
+        now,
+        checks: 0,
+        last_err: None,
+    };
+    let mut path = vec![leaf];
+    if search.extend(&mut path) {
+        return Ok(path.into_iter().cloned().collect());
+    }
+    Err(search.last_err.unwrap_or_else(|| {
+        VerifyError::UnknownAuthority("x509: certificate signed by unknown authority".to_string())
+    }))
+}
+
+struct Search<'a> {
+    intermediates: &'a [Certificate],
+    roots: &'a RootStore,
+    now: i64,
+    checks: usize,
+    last_err: Option<VerifyError>,
+}
+
+impl<'a> Search<'a> {
+    /// Depth-first search for an issuer of the last certificate in `path`, ending at a root.
+    fn extend(&mut self, path: &mut Vec<&'a Certificate>) -> bool {
+        let child = *path.last().expect("path is never empty");
+        // A presented certificate that is itself a trust anchor ends the path.
+        if path.len() > 1 && self.roots.contains(child) {
+            return self.check_path(path).is_ok();
+        }
+        if path.len() >= MAX_PATH_LEN {
+            return false;
+        }
+        let roots = self.roots.by_subject(&child.raw_issuer).map(|c| (c, true));
+        let inters = self
+            .intermediates
+            .iter()
+            .filter(|c| c.raw_subject == child.raw_issuer)
+            .map(|c| (c, false));
+        let candidates: Vec<(&'a Certificate, bool)> = roots.chain(inters).collect();
+        for (cand, is_root) in candidates {
+            if path.contains(&cand) {
+                continue;
+            }
+            if self.checks >= MAX_SIGNATURE_CHECKS {
+                return false;
+            }
+            if let (Some(akid), Some(skid)) = (&child.authority_key_id, &cand.subject_key_id)
+                && akid != skid
+            {
+                continue;
+            }
+            self.checks += 1;
+            if let Err(e) = child.check_signature_from(cand) {
+                self.last_err = Some(VerifyError::Invalid(format!("x509: {e}")));
+                continue;
+            }
+            path.push(cand);
+            if is_root {
+                match self.check_path(path) {
+                    Ok(()) => return true,
+                    Err(e) => self.last_err = Some(e),
+                }
+            } else if self.extend(path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+
+    /// Validates CA constraints along a complete path (leaf first, anchor last).
+    fn check_path(&self, path: &[&Certificate]) -> Result<(), VerifyError> {
+        let leaf = path[0];
+        for (i, ca) in path.iter().enumerate().skip(1) {
+            let is_anchor = i == path.len() - 1;
+            check_validity(ca, self.now)?;
+            if let Some(oid) = ca.unhandled_critical.first() {
+                return Err(VerifyError::Invalid(format!(
+                    "x509: unhandled critical extension {oid}"
+                )));
+            }
+            // Legacy v1 trust anchors carry no basicConstraints; accept them only as anchors.
+            let v1_anchor = is_anchor && ca.version == 1 && ca.basic_constraints.is_none();
+            if !ca.is_ca() && !v1_anchor {
+                return Err(VerifyError::Invalid(
+                    "x509: a certificate in the chain is not authorized to sign other certificates"
+                        .into(),
+                ));
+            }
+            if let Some(ku) = ca.key_usage
+                && ku & KU_KEY_CERT_SIGN == 0
+            {
+                return Err(VerifyError::Invalid(
+                    "x509: a CA certificate lacks the keyCertSign key usage".into(),
+                ));
+            }
+            if let Some((_, Some(max))) = ca.basic_constraints {
+                // Number of intermediate CAs below this one (excluding the leaf).
+                let below = i - 1;
+                if below > max as usize {
+                    return Err(VerifyError::Invalid(
+                        "x509: too many intermediates for path length constraint".into(),
+                    ));
+                }
+            }
+            if let Some((server, any)) = ca.ext_key_usage
+                && !server
+                && !any
+            {
+                return Err(VerifyError::Invalid(
+                    "x509: certificate specifies an incompatible key usage".into(),
+                ));
+            }
+            if let Some(nc) = &ca.name_constraints {
+                for sub in &path[..i] {
+                    check_name_constraints(sub, nc, std::ptr::eq(*sub, leaf))?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_validity(c: &Certificate, now: i64) -> Result<(), VerifyError> {
+    if now < c.not_before {
+        return Err(VerifyError::Expired(format!(
+            "x509: certificate has expired or is not yet valid: current time {} is before {}",
+            format_time(now),
+            format_time(c.not_before)
+        )));
+    }
+    if now > c.not_after {
+        return Err(VerifyError::Expired(format!(
+            "x509: certificate has expired or is not yet valid: current time {} is after {}",
+            format_time(now),
+            format_time(c.not_after)
+        )));
+    }
+    Ok(())
+}
+
+fn check_leaf_usage(leaf: &Certificate) -> Result<(), VerifyError> {
+    if let Some((server, any)) = leaf.ext_key_usage
+        && !server
+        && !any
+    {
+        return Err(VerifyError::Invalid(
+            "x509: certificate specifies an incompatible key usage".into(),
+        ));
+    }
+    if matches!(leaf.public_key, x509::PublicKey::Unsupported(_)) {
+        return Err(VerifyError::Invalid(
+            "x509: unsupported leaf public key algorithm".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_name_constraints(
+    cert: &Certificate,
+    nc: &x509::NameConstraints,
+    is_leaf: bool,
+) -> Result<(), VerifyError> {
+    let violation = || {
+        Err(VerifyError::Invalid(
+            "x509: a certificate in the chain violates its issuer's name constraints".into(),
+        ))
+    };
+    if nc.has_unsupported_forms {
+        return Err(VerifyError::Invalid(
+            "x509: unsupported name constraint form in chain".into(),
+        ));
+    }
+    let mut dns: Vec<&str> = cert.dns_names.iter().map(String::as_str).collect();
+    // Without SANs the legacy CN is not a host identifier (we never match on it).
+    if !is_leaf {
+        dns.clear();
+    }
+    for name in dns {
+        if nc
+            .excluded_dns
+            .iter()
+            .any(|c| x509::dns_in_subtree(name, c))
+        {
+            return violation();
+        }
+        if !nc.permitted_dns.is_empty()
+            && !nc
+                .permitted_dns
+                .iter()
+                .any(|c| x509::dns_in_subtree(name, c))
+        {
+            return violation();
+        }
+    }
+    let ips: Vec<IpAddr> = if is_leaf {
+        cert.ip_addresses.clone()
+    } else {
+        Vec::new()
+    };
+    for ip in ips {
+        if nc.excluded_ip.iter().any(|n| x509::ip_in_subtree(ip, n)) {
+            return violation();
+        }
+        if !nc.permitted_ip.is_empty()
+            && !nc.permitted_ip.iter().any(|n| x509::ip_in_subtree(ip, n))
+        {
+            return violation();
+        }
+    }
+    Ok(())
+}
+
+/// Formats Unix seconds as RFC 3339 (UTC) for error messages.
+pub(crate) fn format_time(t: i64) -> String {
+    let days = t.div_euclid(86400);
+    let secs = t.rem_euclid(86400);
+    // civil_from_days (Howard Hinnant)
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
+
+/// Current Unix time in seconds.
+pub(crate) fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_time() {
+        assert_eq!(format_time(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_time(1709208000), "2024-02-29T12:00:00Z");
+        assert_eq!(format_time(2524607999), "2049-12-31T23:59:59Z");
+    }
+}

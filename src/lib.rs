@@ -28,6 +28,7 @@ pub mod retry;
 pub mod server;
 pub mod status;
 pub mod stopscan;
+pub mod tls;
 pub mod tokenizer;
 pub mod translate;
 pub mod unicode;

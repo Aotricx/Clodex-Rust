@@ -44,29 +44,21 @@ impl Connector for TcpConnector {
     }
 }
 
-/// The connector behind [`Transport::new`](super::Transport::new).
-///
-/// `https` fails until `crate::tls` is merged. To enable it, replace the body
-/// of `start_tls` and give the TLS stream access to its socket:
-///
-/// ```ignore
-/// fn start_tls(&self, stream: Box<dyn Stream>, name: &str) -> io::Result<Box<dyn Stream>> {
-///     let config = tls::Config::with_alpn(["http/1.1"]);
-///     Ok(Box::new(tls::connect_over(stream, name, &config)?))
-/// }
-///
-/// impl<S: Stream> Stream for tls::TlsStream<S> {
-///     fn socket(&self) -> &TcpStream {
-///         self.get_ref().socket()
-///     }
-/// }
-/// ```
+/// The connector behind [`Transport::new`](super::Transport::new): TLS 1.3 via `crate::tls`
+/// with OS trust, offering ALPN `http/1.1`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DefaultConnector;
 
 impl Connector for DefaultConnector {
     fn start_tls(&self, stream: Box<dyn Stream>, name: &str) -> io::Result<Box<dyn Stream>> {
-        TcpConnector.start_tls(stream, name)
+        let config = crate::tls::Config::with_alpn(["http/1.1"]);
+        Ok(Box::new(crate::tls::connect_over(stream, name, &config)?))
+    }
+}
+
+impl<S: Stream> Stream for crate::tls::TlsStream<S> {
+    fn socket(&self) -> &TcpStream {
+        self.get_ref().socket()
     }
 }
 
