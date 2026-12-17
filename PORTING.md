@@ -14,10 +14,8 @@ Read its `OVERVIEW.md` (invariants), `ARCHITECTURE.md`, and the package you port
   become `#[ignore]` tests gated by the same env vars. Fixtures live in `/testdata` (copied from
   `internal/fixtures/testdata`).
 - No stubs, no `todo!()`, no `unimplemented!()`, no placeholder success, no weakened tests.
-- Idiomatic Rust names (snake_case fns, CamelCase types). Go `context.Context` -> tokio cancellation
-  (`tokio_util::sync::CancellationToken` or dropping futures); goroutines -> tokio tasks; `sync.Mutex`
-  -> `std::sync::Mutex` (or tokio's if held across .await). Errors: `thiserror` enums or a struct that
-  preserves the Go error message text.
+- Idiomatic Rust names (snake_case fns, CamelCase types). Errors: hand-written enums/structs
+  implementing `std::error::Error` + `Display`, preserving the Go error message text exactly.
 - **ZERO third-party dependencies.** No crates at all (not even dev-dependencies, proc macros or
   build deps). Only `std`, plus thin `extern "C"` FFI to OS system libraries/frameworks where the
   platform demands it (as `src/crypto/random.rs` does). Everything else is built in-house in this
