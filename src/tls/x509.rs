@@ -188,7 +188,7 @@ impl Certificate {
         outer.finish()?;
         let mut cert = Der::new(cert_tlv.contents);
         let tbs_tlv = cert.expect_tlv(der::TAG_SEQUENCE)?;
-        let outer_alg = parse_signature_algorithm(&mut cert)?;
+        let outer_alg = cert.expect_tlv(der::TAG_SEQUENCE)?.raw;
         let signature = cert.bit_string_bytes()?.to_vec();
         cert.finish()?;
 
@@ -216,7 +216,7 @@ impl Certificate {
             }
             c.to_vec()
         };
-        let inner_alg = parse_signature_algorithm(&mut t)?;
+        let inner_alg = t.expect_tlv(der::TAG_SEQUENCE)?.raw;
         if inner_alg != outer_alg {
             return Err(perr("signature algorithm mismatch"));
         }
@@ -238,7 +238,7 @@ impl Certificate {
             tbs,
             version,
             serial,
-            signature_algorithm: outer_alg,
+            signature_algorithm: parse_signature_algorithm(&mut Der::new(outer_alg))?,
             signature,
             raw_issuer: issuer.raw.to_vec(),
             raw_subject: subject.raw.to_vec(),
@@ -526,7 +526,10 @@ fn parse_signature_algorithm(d: &mut Der<'_>) -> Result<SignatureAlgorithm, Pars
         OID_ECDSA_SHA384 if params.is_none() => known(SignatureKind::Ecdsa, HashAlg::Sha384),
         OID_ECDSA_SHA512 if params.is_none() => known(SignatureKind::Ecdsa, HashAlg::Sha512),
         OID_ECDSA_SHA1 if params.is_none() => known(SignatureKind::Ecdsa, HashAlg::Sha1),
-        OID_RSASSA_PSS => match params.and_then(|p| parse_pss_params(p.contents)) {
+        OID_RSASSA_PSS => match params
+            .filter(|p| p.tag == der::TAG_SEQUENCE)
+            .and_then(|p| parse_pss_params(p.contents))
+        {
             Some(hash) => known(SignatureKind::RsaPss, hash),
             None => {
                 SignatureAlgorithm::Unsupported("RSASSA-PSS with unsupported parameters".into())
@@ -544,9 +547,11 @@ fn parse_pss_params(body: &[u8]) -> Option<HashAlg> {
         let mut a = Der::new(b);
         let mut s = a.sequence().ok()?;
         let h = parse_hash_oid(s.expect(der::TAG_OID).ok()?)?;
-        if !s.is_empty() {
-            s.expect(der::TAG_NULL).ok()?;
+        a.finish().ok()?;
+        if !s.is_empty() && !s.expect(der::TAG_NULL).ok()?.is_empty() {
+            return None;
         }
+        s.finish().ok()?;
         Some(h)
     };
     let hash = hash_alg(d.optional(context_cons(0)).ok()??)?;
@@ -559,15 +564,19 @@ fn parse_pss_params(body: &[u8]) -> Option<HashAlg> {
     if hash_alg(mgf_tlv.raw)? != hash {
         return None;
     }
+    mgf.finish().ok()?;
+    mgf_outer.finish().ok()?;
     let mut salt = Der::new(d.optional(context_cons(2)).ok()??);
     if salt.small_uint().ok()? != hash.output_len() as u64 {
         return None;
     }
+    salt.finish().ok()?;
     if let Some(t) = d.optional(context_cons(3)).ok()? {
         let mut t = Der::new(t);
         if t.small_uint().ok()? != 1 {
             return None;
         }
+        t.finish().ok()?;
     }
     d.finish().ok()?;
     Some(hash)
@@ -835,5 +844,33 @@ mod tests {
         assert!(ip_in_subtree("10.1.2.3".parse().unwrap(), &net));
         assert!(!ip_in_subtree("11.1.2.3".parse().unwrap(), &net));
         assert!(!ip_in_subtree("::1".parse().unwrap(), &net));
+    }
+
+    #[test]
+    fn pss_requires_complete_nested_identifiers() {
+        fn tlv(tag: u8, bytes: &[u8]) -> Vec<u8> {
+            [&[tag, bytes.len() as u8][..], bytes].concat()
+        }
+        let hash = tlv(48, &[tlv(6, OID_SHA256), tlv(5, &[])].concat());
+        let mgf = tlv(48, &[tlv(6, OID_MGF1), hash.clone()].concat());
+        let known = |tag, extra: &[u8]| {
+            let params = [
+                tlv(160, &hash),
+                tlv(161, &mgf),
+                tlv(162, &[&[2, 1, 32][..], extra].concat()),
+            ]
+            .concat();
+            let alg = tlv(48, &[tlv(6, OID_RSASSA_PSS), tlv(tag, &params)].concat());
+            matches!(
+                parse_signature_algorithm(&mut Der::new(&alg)),
+                Ok(SignatureAlgorithm::Known {
+                    kind: SignatureKind::RsaPss,
+                    hash: HashAlg::Sha256
+                })
+            )
+        };
+        assert!(known(48, &[]));
+        assert!(!known(4, &[]));
+        assert!(!known(48, &[5, 0]));
     }
 }
