@@ -37,3 +37,6 @@ pub mod util;
 
 #[cfg(test)]
 pub(crate) mod testutil;
+
+#[cfg(test)]
+mod livesmoke;
