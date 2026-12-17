@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Ubuntu quality
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Test and lint
+        run: |
+          scripts/remote.sh cargo test --locked
+          scripts/remote.sh cargo clippy --all-targets -- -D warnings
+
+  release:
+    name: Build and publish static binaries
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Rust targets
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm
+      - name: Build six binaries and checksums
+        shell: bash
+        env:
+          CLODEX_VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          while read -r goos goarch rust_target; do
+            suffix=''
+            [[ "$goos" == windows ]] && suffix='.exe'
+            asset="clodex-${goos}-${goarch}${suffix}"
+            cargo build --release --locked --target "$rust_target"
+            cp "target/${rust_target}/release/clodex${suffix}" "dist/${asset}"
+            (cd dist && sha256sum "$asset" > "${asset}.sha256")
+          done <<'TARGETS'
+          darwin amd64 x86_64-apple-darwin
+          darwin arm64 aarch64-apple-darwin
+          linux amd64 x86_64-unknown-linux-gnu
+          linux arm64 aarch64-unknown-linux-gnu
+          windows amd64 x86_64-pc-windows-gnu
+          windows arm64 aarch64-pc-windows-gnullvm
+          TARGETS
+          (cd dist && sha256sum --check ./*.sha256)
+      - name: Create verified draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --draft --generate-notes --title "Clodex ${GITHUB_REF_NAME}"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false
