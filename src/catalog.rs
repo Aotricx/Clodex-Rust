@@ -653,9 +653,16 @@ fn parse_envelope(wire: Envelope, source: Source) -> Result<Catalog, Error> {
 
 /// Go `LoadFallback`: the embedded catalog, scanned for credential-like fields first.
 pub fn load_fallback() -> Result<Catalog, Error> {
-    reject_forbidden_fields(FALLBACK_JSON.as_bytes())
-        .map_err(|e| e.wrap("unsafe embedded fallback"))?;
-    parse(FALLBACK_JSON.as_bytes(), Source::Fallback)
+    // Scan and parse immutable bytes once. Each caller still owns an independent
+    // catalog and can stamp its account scope without sharing mutable state.
+    static FALLBACK: std::sync::OnceLock<Result<Catalog, Error>> = std::sync::OnceLock::new();
+    FALLBACK
+        .get_or_init(|| {
+            reject_forbidden_fields(FALLBACK_JSON.as_bytes())
+                .map_err(|e| e.wrap("unsafe embedded fallback"))?;
+            parse(FALLBACK_JSON.as_bytes(), Source::Fallback)
+        })
+        .clone()
 }
 
 pub fn load_file(path: impl AsRef<Path>, source: Source) -> Result<Catalog, Error> {
