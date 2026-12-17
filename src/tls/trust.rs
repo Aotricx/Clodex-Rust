@@ -24,6 +24,12 @@ pub(crate) fn verify_server(
             }
         }
     }
+    if parsed.is_empty() {
+        return Err((
+            Alert::BAD_CERTIFICATE,
+            "tls: server sent no certificates".into(),
+        ));
+    }
     let host = host
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
@@ -62,6 +68,9 @@ fn system(_chain: &[Vec<u8>], parsed: &[Certificate], host: &str) -> Result<(), 
 
 #[cfg(any(target_os = "macos", windows))]
 fn system(chain: &[Vec<u8>], parsed: &[Certificate], host: &str) -> Result<(), (Alert, String)> {
+    // Apply the same SAN-only identity and TLS signing requirements with native trust.
+    verify::check_leaf_usage(&parsed[0]).map_err(|e| (alert_for(&e), e.to_string()))?;
+    super::x509::verify_hostname(&parsed[0], host).map_err(|e| (Alert::BAD_CERTIFICATE, e.0))?;
     #[cfg(target_os = "macos")]
     let os = macos::verify(chain, host);
     #[cfg(windows)]

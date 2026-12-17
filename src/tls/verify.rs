@@ -264,7 +264,15 @@ fn check_validity(c: &Certificate, now: i64) -> Result<(), VerifyError> {
     Ok(())
 }
 
-fn check_leaf_usage(leaf: &Certificate) -> Result<(), VerifyError> {
+pub(super) fn check_leaf_usage(leaf: &Certificate) -> Result<(), VerifyError> {
+    if leaf
+        .key_usage
+        .is_some_and(|ku| ku & x509::KU_DIGITAL_SIGNATURE == 0)
+    {
+        return Err(VerifyError::Invalid(
+            "x509: server certificate lacks digitalSignature usage".into(),
+        ));
+    }
     if let Some((server, any)) = leaf.ext_key_usage
         && !server
         && !any

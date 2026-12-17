@@ -926,3 +926,15 @@ fn invalid_alpn_lengths_fail_before_encoding() {
         assert_eq!(protocol_alert(result).0, Alert::INTERNAL_ERROR);
     }
 }
+
+#[test]
+fn server_certificates_must_allow_signing() {
+    let mut c = chain("chatgpt.com");
+    c[0].key_usage = Some(1 << 2);
+    assert!(
+        matches!(verify_chain(&c,&roots(),"chatgpt.com",test_now()), Err(VerifyError::Invalid(e)) if e.contains("digitalSignature"))
+    );
+    assert!(super::der::bit_string_flags(&[7, 0x84]).is_err());
+    assert!(super::der::bit_string_flags(&[7, 0x80]).is_ok());
+    assert!(super::trust::verify_server(&[], "example.com", &Verification::System).is_err());
+}

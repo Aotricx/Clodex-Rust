@@ -201,7 +201,10 @@ pub(crate) fn integer_magnitude(c: &[u8]) -> DerResult<&[u8]> {
 /// Decodes a BIT STRING into (unused_bits, bytes) for flag fields such as keyUsage.
 pub(crate) fn bit_string_flags(c: &[u8]) -> DerResult<(u8, &[u8])> {
     match c.split_first() {
-        Some((&unused, rest)) if unused < 8 && (unused == 0 || !rest.is_empty()) => {
+        Some((&unused, rest))
+            if unused < 8
+                && (unused == 0 || rest.last().is_some_and(|b| b & ((1u8 << unused) - 1) == 0)) =>
+        {
             Ok((unused, rest))
         }
         _ => Err(DerError("invalid bit string")),
