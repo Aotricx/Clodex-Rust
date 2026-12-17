@@ -2,6 +2,8 @@
 //! one thread per connection, keep-alive, automatic response framing and
 //! headers, client-disconnect cancellation and graceful shutdown.
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod watch;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -127,6 +129,8 @@ struct Inner {
     config: ServerConfig,
     registry: Mutex<Registry>,
     changed: Condvar,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    monitor: std::sync::OnceLock<Option<Arc<watch::Monitor>>>,
 }
 
 /// An HTTP server; clones share the same state, so one thread can `serve`
@@ -144,6 +148,8 @@ impl Server {
                 config,
                 registry: Mutex::default(),
                 changed: Condvar::new(),
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                monitor: Default::default(),
             }),
         }
     }
@@ -178,6 +184,31 @@ impl Server {
     }
 
     fn accept_loop(&self, listener: &TcpListener) -> io::Result<()> {
+        // Drain the kernel's listen queue independently of thread startup.
+        // Every queued socket already counts against max_connections.
+        let (tx, rx) = channel::<(ConnGuard, SocketAddr)>();
+        let dispatcher = thread::Builder::new()
+            .name("http-dispatch".into())
+            .spawn(move || {
+                for (guard, peer) in rx {
+                    // A failed spawn drops the guard and unregisters the socket.
+                    let _ = thread::Builder::new()
+                        .name("http-conn".into())
+                        .spawn(move || {
+                            serve_connection(&guard.inner, guard.id, &guard.stream, peer);
+                        });
+                }
+            })?;
+        let result = self.accept_connections(listener, tx);
+        dispatcher.join().expect("HTTP dispatcher panicked");
+        result
+    }
+
+    fn accept_connections(
+        &self,
+        listener: &TcpListener,
+        tx: std::sync::mpsc::Sender<(ConnGuard, SocketAddr)>,
+    ) -> io::Result<()> {
         let mut backoff = Duration::ZERO;
         loop {
             {
@@ -221,16 +252,11 @@ impl Server {
             let guard = ConnGuard {
                 inner: self.inner.clone(),
                 id,
-                stream: stream.clone(),
+                stream,
             };
-            // If no thread can be started the closure, and with it the guard,
-            // is dropped, which closes the connection.
-            let _ = thread::Builder::new()
-                .name("http-conn".into())
-                .spawn(move || {
-                    let inner = guard.inner.clone();
-                    serve_connection(&inner, guard.id, &stream, peer);
-                });
+            if tx.send((guard, peer)).is_err() {
+                return Err(io::Error::other("HTTP dispatcher stopped"));
+            }
         }
     }
 
@@ -356,10 +382,44 @@ struct Presence {
     gone: bool,
 }
 
-/// Socket reader with a deadline. While a handler runs, a watcher thread
-/// (Go's `backgroundRead`) blocks on the socket to notice a disconnect; a byte
-/// it happens to read is handed back through `watcher`.
+struct Watch {
+    stream: Arc<TcpStream>,
+    presence: Arc<Mutex<Presence>>,
+    sender: std::sync::mpsc::Sender<io::Result<Option<u8>>>,
+}
+
+impl Watch {
+    fn finish(self, byte: u8, result: io::Result<usize>) {
+        if !matches!(result, Ok(1..)) {
+            let mut presence = lock(&self.presence);
+            presence.gone = true;
+            presence.cancel.cancel();
+        }
+        let _ = self.sender.send(result.map(|n| (n > 0).then_some(byte)));
+    }
+
+    fn spawn(self) {
+        let _ = thread::Builder::new()
+            .name("http-watch".into())
+            .stack_size(WATCHER_STACK)
+            .spawn(move || {
+                let mut byte = [0];
+                let result = loop {
+                    match (&*self.stream).read(&mut byte) {
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                        result => break result,
+                    }
+                };
+                self.finish(byte[0], result)
+            });
+    }
+}
+
+/// While a handler runs a background read watches for disconnect and
+/// hands any pipelined byte back through the receiver.
 struct ConnReader {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    monitor: Option<Arc<watch::Monitor>>,
     stream: Arc<TcpStream>,
     /// Shared with the watcher, which may outlive one pipelined request.
     presence: Arc<Mutex<Presence>>,
@@ -385,28 +445,18 @@ impl ConnReader {
             self.timeout_set = false;
         }
         let (sender, receiver) = channel();
-        let (stream, presence) = (self.stream.clone(), self.presence.clone());
-        let spawned = thread::Builder::new()
-            .name("http-watch".into())
-            .stack_size(WATCHER_STACK)
-            .spawn(move || {
-                let mut byte = [0];
-                let result = loop {
-                    match (&*stream).read(&mut byte) {
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                        result => break result,
-                    }
-                };
-                if !matches!(result, Ok(1..)) {
-                    let mut presence = lock(&presence);
-                    presence.gone = true;
-                    presence.cancel.cancel();
-                }
-                let _ = sender.send(result.map(|n| (n > 0).then_some(byte[0])));
-            });
-        if spawned.is_ok() {
-            self.watcher = Some(receiver);
+        self.watcher = Some(receiver);
+        let watch = Watch {
+            stream: self.stream.clone(),
+            presence: self.presence.clone(),
+            sender,
+        };
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(monitor) = &self.monitor {
+            monitor.add(watch);
+            return;
         }
+        watch.spawn();
     }
 }
 
@@ -1087,6 +1137,11 @@ fn serve_connection(inner: &Arc<Inner>, id: u64, stream: &Arc<TcpStream>, peer: 
         reader: BufReader::with_capacity(
             OUTPUT_BUFFER,
             ConnReader {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                monitor: inner
+                    .monitor
+                    .get_or_init(|| watch::Monitor::start().ok())
+                    .clone(),
                 stream: stream.clone(),
                 presence: Arc::default(),
                 watcher: None,

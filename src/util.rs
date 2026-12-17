@@ -679,18 +679,52 @@ impl fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
+trait CancelTarget: Send + Sync {
+    fn cancel(&self);
+}
+
+struct Action(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+impl CancelTarget for Action {
+    fn cancel(&self) {
+        // Keep this lock through completion. Dropping the registration must
+        // synchronize with shutdown before a pooled socket can be reused.
+        let mut action = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(run) = action.take() {
+            run();
+        }
+    }
+}
+
+#[must_use = "dropping the guard unregisters the interrupt"]
+pub(crate) struct CancelGuard {
+    action: Arc<Action>,
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        self.action
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+    }
+}
+
 #[derive(Default)]
 struct CancelInner {
     cancelled: AtomicBool,
-    children: Mutex<Vec<Weak<CancelInner>>>,
+    children: Mutex<Vec<Weak<dyn CancelTarget>>>,
     wake: Condvar,
 }
 
 impl CancelInner {
-    fn lock(&self) -> MutexGuard<'_, Vec<Weak<CancelInner>>> {
+    fn lock(&self) -> MutexGuard<'_, Vec<Weak<dyn CancelTarget>>> {
         self.children.lock().unwrap_or_else(|p| p.into_inner())
     }
+}
 
+impl CancelTarget for CancelInner {
     fn cancel(&self) {
         if self.cancelled.swap(true, Ordering::SeqCst) {
             return;
@@ -749,16 +783,27 @@ impl Cancel {
     /// A token cancelled when this one is (or independently).
     pub fn child(&self) -> Cancel {
         let child = Cancel::new();
-        {
-            let mut children = self.inner.lock();
-            if !self.is_cancelled() {
-                children.retain(|weak| weak.strong_count() > 0);
-                children.push(Arc::downgrade(&child.inner));
-                return child;
-            }
-        }
-        child.cancel();
+        self.register(child.inner.clone());
         child
+    }
+
+    /// Register a short, nonblocking interrupt (socket shutdown or channel
+    /// notification). Runs inline on cancellation, never under the tree lock.
+    pub(crate) fn on_cancel(&self, action: impl FnOnce() + Send + 'static) -> CancelGuard {
+        let target = Arc::new(Action(Mutex::new(Some(Box::new(action)))));
+        self.register(target.clone());
+        CancelGuard { action: target }
+    }
+
+    fn register(&self, target: Arc<dyn CancelTarget>) {
+        let mut children = self.inner.lock();
+        if self.is_cancelled() {
+            drop(children);
+            target.cancel();
+        } else {
+            children.retain(|weak| weak.strong_count() > 0);
+            children.push(Arc::downgrade(&target));
+        }
     }
 
     /// Sleeps for `duration`, returning early with `Err(Cancelled)` if the
@@ -1099,6 +1144,24 @@ mod tests {
         ] {
             assert_eq!(parse_rfc3339(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn cancel_interrupts_are_synchronous_once_and_disarmable() {
+        let parent = Cancel::new();
+        let child = parent.child();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let register = |value| {
+            let tx = tx.clone();
+            child.on_cancel(move || tx.send((value, std::thread::current().id())).unwrap())
+        };
+        let here = std::thread::current().id();
+        let _armed = register(1);
+        drop(register(2));
+        parent.cancel();
+        child.cancel();
+        let _late = register(3);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(1, here), (3, here)]);
     }
 
     #[test]

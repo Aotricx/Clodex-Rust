@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Run from repo root. SOAK_SECONDS=1800 scripts/load.sh /path/to/Go/Clodex
+# PROFILE_ROUNDS=5 scripts/load.sh /path/to/Go/Clodex traces one warm
+# request and alternates isolated 240-client bursts on the same machine.
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

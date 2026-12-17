@@ -505,6 +505,31 @@ fn client_disconnect_cancels_the_handler() {
 }
 
 #[test]
+fn disconnects_wake_only_their_own_handlers() {
+    let (tx, rx) = channel();
+    let server = TestServer::new(move |r: &mut ServerRequest, w: &mut ResponseWriter| {
+        w.write_all(b"ready").unwrap();
+        w.flush().unwrap();
+        if r.cancel().sleep(10 * SECOND).is_err() {
+            tx.send(r.url.path.clone()).unwrap();
+        }
+    });
+    let client = client();
+    let mut responses: Vec<_> = (0..24)
+        .map(|i| {
+            let mut response = client.get(&format!("{}/{i}", server.url())).unwrap();
+            response.body.read_exact(&mut [0; 5]).unwrap();
+            Some(response)
+        })
+        .collect();
+    // Exercise removal in the middle of the monitored socket set.
+    for i in (0..24).step_by(2).chain((1..24).step_by(2)) {
+        drop(responses[i].take());
+        assert_eq!(rx.recv_timeout(2 * SECOND).unwrap(), format!("/{i}"));
+    }
+}
+
+#[test]
 fn writes_fail_after_disconnect() {
     let (sender, receiver) = channel();
     let server = TestServer::new(move |request: &mut ServerRequest, w: &mut ResponseWriter| {

@@ -31,7 +31,7 @@ struct Turn {
     received: Instant,
 }
 // Tests can interpose a blocked write at the same point as a slow socket.
-pub(super) trait Output: Write {
+pub(super) trait Output: Write + Send {
     fn response(&mut self) -> &mut Writer;
 }
 impl Output for Writer {
@@ -192,104 +192,114 @@ impl MessagesService {
 
     fn stream(&self, parent: &Cancel, out: &mut impl Output, t: Turn) {
         let ctx = parent.child();
-        let mut encoder = match stream::Encoder::new(&mut *out, t.output) {
+        let encoder = match stream::Encoder::new(&mut *out, t.output) {
             Ok(e) => e,
             Err(e) => return api(out.response(), 500, e),
         };
-        // Rendezvous sends keep the reader at most one event ahead of the writer.
-        // Dropping the receiver wakes a blocked send before the scope joins the reader.
-        std::thread::scope(|scope| {
-            let (tx, rx) = mpsc::sync_channel(0);
-            let token = ctx.clone();
-            scope.spawn(move || {
-                let send = |signal| tx.send(signal).map_err(|_| engine::Error::Canceled);
-                let hooks = engine::StreamHooks {
-                    ready: Some(&mut |h| send(Signal::Ready(h))),
-                    emit: Some(&mut |event| send(Signal::Event(event))),
-                };
-                let result = self.engine.run(&token, t.request, hooks);
-                let _ = tx.send(Signal::Done(Box::new(result)));
-            });
-            let mut first = None;
-            let mut heartbeat = false;
-            loop {
-                let signal = if heartbeat {
-                    match rx.recv_timeout(self.heartbeat) {
-                        Ok(s) => Some(s),
-                        Err(mpsc::RecvTimeoutError::Disconnected) => None,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            if parent.is_cancelled() {
-                                break;
-                            }
-                            match encoder.ping() {
-                                Ok(()) => continue,
-                                Err(stream::Error::StreamFinished) => {
-                                    heartbeat = false;
-                                    continue;
-                                }
-                                Err(_) => break,
-                            }
-                        }
+        // Keep the blocking reader and encoder on the same thread. Only
+        // an idle heartbeat needs a second writer, and only after commit.
+        let output = Mutex::new(StreamOutput {
+            encoder,
+            last_write: Instant::now(),
+        });
+        let mut first = None;
+        let result = std::thread::scope(|scope| {
+            // Dropping the sender also wakes the timer on an unwinding exit.
+            let mut timer = None;
+            let hooks = engine::StreamHooks {
+                ready: Some(&mut |headers| {
+                    if ctx.is_cancelled() {
+                        return Err(engine::Error::Canceled);
                     }
-                } else {
-                    rx.recv().ok()
-                };
-                if parent.is_cancelled() {
-                    if first.is_none() {
-                        api(encoder.writer_mut().response(), 500, "context canceled")
+                    let mut state = output.lock().unwrap();
+                    let w = state.encoder.writer_mut().response();
+                    copy_headers(w, &headers);
+                    w.headers().set("Content-Type", "text/event-stream");
+                    w.headers().set("Connection", "keep-alive");
+                    w.write_header(200);
+                    first = Some((self.now)());
+                    state.last_write = Instant::now();
+                    let (done, stop) = mpsc::channel();
+                    timer = Some(done);
+                    let (output, ctx) = (&output, &ctx);
+                    scope.spawn(move || heartbeat(output, ctx, self.heartbeat, stop));
+                    Ok(())
+                }),
+                emit: Some(&mut |event| {
+                    let mut state = output.lock().unwrap();
+                    if ctx.is_cancelled() || state.encoder.encode(&event).is_err() {
+                        ctx.cancel();
+                        return Err(engine::Error::Canceled);
                     }
-                    break;
-                }
-                match signal {
-                    Some(Signal::Ready(headers)) => {
-                        let w = encoder.writer_mut().response();
-                        copy_headers(w, &headers);
-                        w.headers().set("Content-Type", "text/event-stream");
-                        w.headers().set("Connection", "keep-alive");
-                        w.write_header(200);
-                        first = Some((self.now)());
-                        heartbeat = true;
-                    }
-                    Some(Signal::Event(event)) => {
-                        if encoder.encode(&event).is_err() {
-                            break;
-                        }
-                        heartbeat = true
-                    }
-                    Some(Signal::Done(result)) => {
-                        match *result {
-                            Ok(result) => {
-                                self.warnings(&result.response);
-                                self.timing(t.received, first, &result);
-                                if first.is_none() {
-                                    api(encoder.writer_mut().response(), 500, "context canceled")
-                                }
-                            }
-                            Err(e) if first.is_none() => {
-                                engine_error(encoder.writer_mut().response(), &e)
-                            }
-                            Err(e) => {
-                                let w = encoder.writer_mut();
-                                let body = json::to_string(&engine_response(&e).to_json());
-                                let _ = write!(w, "event: error\ndata: {body}\n\n")
-                                    .and_then(|_| w.flush());
-                            }
-                        }
-                        break;
-                    }
-                    None => break,
+                    state.last_write = Instant::now();
+                    Ok(())
+                }),
+            };
+            self.engine.run(&ctx, t.request, hooks)
+        });
+        let mut encoder = output.into_inner().unwrap().encoder;
+        if ctx.is_cancelled() {
+            if first.is_none() {
+                api(encoder.writer_mut().response(), 500, "context canceled")
+            }
+            return;
+        }
+        ctx.cancel();
+        match result {
+            Ok(result) => {
+                self.warnings(&result.response);
+                self.timing(t.received, first, &result);
+                if first.is_none() {
+                    api(encoder.writer_mut().response(), 500, "context canceled")
                 }
             }
-            ctx.cancel();
-            drop(rx);
-        })
+            Err(e) if first.is_none() => engine_error(encoder.writer_mut().response(), &e),
+            Err(e) => {
+                let w = encoder.writer_mut();
+                let body = json::to_string(&engine_response(&e).to_json());
+                let _ = write!(w, "event: error\ndata: {body}\n\n").and_then(|_| w.flush());
+            }
+        }
     }
 }
-enum Signal {
-    Ready(http::Headers),
-    Event(reducer::Event),
-    Done(Box<Result<engine::Turn, engine::Error>>),
+
+struct StreamOutput<W> {
+    encoder: stream::Encoder<W>,
+    last_write: Instant,
 }
+
+// No notification is needed for each token. Waking at the old deadline
+// and checking the latest write time keeps pings out of active streams.
+fn heartbeat<W: Write>(
+    output: &Mutex<StreamOutput<W>>,
+    ctx: &Cancel,
+    interval: Duration,
+    stop: mpsc::Receiver<()>,
+) {
+    let mut wait = interval;
+    while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(wait) {
+        let mut state = output.lock().unwrap();
+        if ctx.is_cancelled() || matches!(stop.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
+            return;
+        }
+        wait = interval.saturating_sub(state.last_write.elapsed());
+        if !wait.is_zero() {
+            continue;
+        }
+        match state.encoder.ping() {
+            Ok(()) => {
+                state.last_write = Instant::now();
+                wait = interval;
+            }
+            Err(stream::Error::StreamFinished) => return,
+            Err(_) => {
+                ctx.cancel();
+                return;
+            }
+        }
+    }
+}
+
 fn engine_response(e: &engine::Error) -> ErrorResponse {
     if let Some(f) = e.failure() {
         f.anthropic_response()

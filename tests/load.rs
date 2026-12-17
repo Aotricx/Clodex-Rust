@@ -35,6 +35,7 @@ struct State {
     mode: Mutex<Mode>,
     calls: AtomicUsize,
     closed: AtomicUsize,
+    arrivals: Mutex<Vec<(Instant, Instant)>>,
 }
 fn respond(sock: TcpStream, state: &State) -> io::Result<()> {
     sock.set_read_timeout(Some(5 * SEC))?;
@@ -72,7 +73,15 @@ fn respond(sock: TcpStream, state: &State) -> io::Result<()> {
         );
     }
     if let Mode::Delay(d) = mode {
-        thread::sleep(d)
+        let received = Instant::now();
+        thread::sleep(d);
+        if env::var_os("PROFILE_ROUNDS").is_some() {
+            state
+                .arrivals
+                .lock()
+                .unwrap()
+                .push((received, Instant::now()));
+        }
     }
     s.write_all(
         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
@@ -143,9 +152,17 @@ impl Run {
         let weak = Arc::downgrade(&state);
         let fake = listen();
         let up = fake.local_addr().unwrap().port();
+        // A burst can exceed the platform listen backlog if the fake
+        // waits for a new thread to start before accepting each socket.
+        let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
-            for s in fake.incoming().flatten() {
+            for socket in fake.incoming() {
                 let Some(st) = weak.upgrade() else { break };
+                tx.send((socket.unwrap(), st)).unwrap();
+            }
+        });
+        thread::spawn(move || {
+            for (s, st) in rx {
                 thread::spawn(move || {
                     let _ = respond(s, &st);
                 });
@@ -184,7 +201,7 @@ impl Run {
         run.sample("idle");
         run
     }
-    fn sample(&self, label: &str) {
+    fn sample(&self, label: &str) -> (usize, usize) {
         let pid = self.child.id().to_string();
         let output = |cmd: &str, args: &[&str]| {
             String::from_utf8(Command::new(cmd).args(args).output().unwrap().stdout).unwrap()
@@ -214,6 +231,8 @@ impl Run {
             self.name,
             rss.trim()
         );
+        assert!(threads > 0 && fds > 0);
+        (threads, fds)
     }
     fn open(&self) -> TcpStream {
         let s = TcpStream::connect((HOST, self.port)).unwrap();
@@ -235,7 +254,9 @@ impl Run {
         out
     }
     fn check(&self, stream: bool) {
-        let out = self.request(stream);
+        Self::validate(&self.request(stream), stream)
+    }
+    fn validate(out: &str, stream: bool) {
         assert!(
             out.starts_with("HTTP/1.1 200")
                 && out.contains("[REDACTED]")
@@ -244,45 +265,97 @@ impl Run {
                 } else {
                     "\"stop_reason\":\"end_turn\""
                 }),
-            "{} {out}",
-            self.name
+            "{out}"
         )
     }
     fn mode(&self, m: Mode) {
         self.state.calls.store(0, SeqCst);
         *self.state.mode.lock().unwrap() = m;
     }
+    // Times are relative to one gate release. Each phase is sorted
+    // independently, so the one-client run also gives an exact trace.
     fn batch(&self, streams: usize, buffered: usize, delay: usize) {
+        self.measure(streams, buffered, delay, false);
+    }
+
+    fn measure(
+        &self,
+        streams: usize,
+        buffered: usize,
+        delay: usize,
+        committed: bool,
+    ) -> (usize, usize) {
         let n = streams + buffered;
-        self.mode(Mode::Delay(ms(delay as u64)));
-        let gate = Barrier::new(n + 1);
+        self.mode(if committed {
+            Mode::Stall(ms(delay as u64))
+        } else {
+            Mode::Delay(ms(delay as u64))
+        });
+        self.state.arrivals.lock().unwrap().clear();
+        let ready = Barrier::new(n + 1);
+        let gate = std::sync::OnceLock::new();
         thread::scope(|scope| {
             let workers: Vec<_> = (0..n)
                 .map(|i| {
-                    let gate = &gate;
+                    let (ready, gate) = (&ready, &gate);
                     scope.spawn(move || {
-                        gate.wait();
-                        let start = Instant::now();
-                        self.check(i < streams);
-                        start.elapsed()
+                        ready.wait();
+                        let start: &Instant = gate.wait();
+                        let mut socket = self.send(i < streams);
+                        let sent = start.elapsed();
+                        let mut first = [0];
+                        socket.read_exact(&mut first).unwrap();
+                        let headers = start.elapsed();
+                        let mut out = String::from(first[0] as char);
+                        socket.read_to_string(&mut out).unwrap();
+                        let end = start.elapsed();
+                        Self::validate(&out, i < streams);
+                        [sent, headers, end]
                     })
                 })
                 .collect();
-            gate.wait();
+            ready.wait();
             let start = Instant::now();
-            thread::sleep(ms((delay / 2) as u64));
-            self.sample("busy");
-            let mut times: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
-            let elapsed = start.elapsed();
-            times.sort();
+            gate.set(start).unwrap();
+            if delay >= 200 {
+                thread::sleep(ms((delay / 2) as u64));
+                self.sample(if committed { "mid-stream" } else { "busy" });
+            }
+            let results: Vec<_> = workers.into_iter().map(|w| w.join()).collect();
+            println!(
+                "{} clients={n} upstream_attempts={}",
+                self.name,
+                self.state.calls.load(SeqCst)
+            );
+            let times: Vec<_> = results.into_iter().map(Result::unwrap).collect();
+            let mut done: Vec<_> = times.iter().map(|t| t[2]).collect();
+            done.sort();
             println!(
                 "{} streams={streams} buffered={buffered} delay={delay} p50={:?} p99={:?} rps={:.1}",
                 self.name,
-                times[n / 2],
-                times[(99 * n).div_ceil(100) - 1],
-                n as f64 / elapsed.as_secs_f64()
+                done[n / 2],
+                done[(99 * n).div_ceil(100) - 1],
+                n as f64 / done[n - 1].as_secs_f64()
             );
+            if !committed && env::var_os("PROFILE_ROUNDS").is_some() {
+                let arrivals = self.state.arrivals.lock().unwrap();
+                assert_eq!(arrivals.len(), n);
+                let median = |mut v: Vec<Duration>| {
+                    v.sort();
+                    v[n / 2]
+                };
+                println!(
+                    "{} p50 sent={:?} upstream_in={:?} upstream_out={:?} first_byte={:?} done={:?}",
+                    self.name,
+                    median(times.iter().map(|t| t[0]).collect()),
+                    median(arrivals.iter().map(|t| t.0 - start).collect()),
+                    median(arrivals.iter().map(|t| t.1 - start).collect()),
+                    median(times.iter().map(|t| t[1]).collect()),
+                    done[n / 2]
+                );
+            }
         });
+        self.sample("drained")
     }
     fn soak(&self, seconds: u64) {
         self.mode(Mode::Delay(ms(100)));
@@ -302,13 +375,36 @@ impl Run {
             }
         });
         println!("{} count={}", self.name, count.load(SeqCst));
-        self.sample("drained")
+        self.sample("drained");
     }
 }
 #[test]
 #[ignore = "scripts/load.sh builds isolated binaries"]
 fn comparison() {
     fixtures::load("testdata").unwrap();
+    if let Ok(rounds) = env::var("PROFILE_ROUNDS") {
+        // Run the same isolated batch on each server in turn so they do
+        // not compete for CPU while servicing several hundred connections.
+        let rust = Run::new("RUST", "profile");
+        let go = Run::new("GO", "profile");
+        for r in [&rust, &go] {
+            r.check(true);
+            r.batch(1, 0, 0);
+        }
+        let baseline = rust.sample("warm");
+        for _ in 0..rounds.parse::<usize>().unwrap() {
+            assert_eq!(
+                rust.measure(200, 40, 300, false),
+                baseline,
+                "resources after burst"
+            );
+            go.batch(200, 40, 300);
+        }
+        // A committed stream also owns an idle heartbeat timer.
+        assert_eq!(rust.measure(200, 40, 300, true), baseline);
+        go.measure(200, 40, 300, true);
+        return;
+    }
     let seconds = env::var("SOAK_SECONDS")
         .unwrap_or_default()
         .parse()
@@ -318,16 +414,15 @@ fn comparison() {
             scope.spawn(move || Run::new(bin, "cancel").cancel());
             scope.spawn(move || Run::new(bin, "faults").faults());
             scope.spawn(move || Run::new(bin, "slow").slow());
+            if seconds > 0 {
+                scope.spawn(move || Run::new(bin, "soak").soak(seconds));
+            }
             scope.spawn(move || {
                 let r = Run::new(bin, "main");
                 r.check(true);
                 r.check(false);
                 r.batch(50, 10, 300);
                 r.batch(200, 40, 300);
-                drop(r);
-                if seconds > 0 {
-                    Run::new(bin, "soak").soak(seconds);
-                }
             });
         }
     });
