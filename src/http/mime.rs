@@ -214,4 +214,13 @@ mod tests {
             assert_eq!(detect_content_type(input), want);
         }
     }
+
+    #[test]
+    fn fuzz_media_types_and_sniffing() {
+        let seed = b"text/event-stream; charset=\"utf-8\"; a*=UTF-8''%e2%82%ac; b*0=x; b*1*=%41";
+        crate::tls::exercise_decoder(seed, 2048, |input| {
+            let _ = parse_media_type(&String::from_utf8_lossy(input));
+            let _ = detect_content_type(input);
+        });
+    }
 }

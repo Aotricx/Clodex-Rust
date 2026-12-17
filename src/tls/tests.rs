@@ -1095,11 +1095,14 @@ fn rooted_ipv4_requires_ip_san_and_omits_sni() {
 #[test]
 fn bound_consecutive_ignored_records() {
     let ccs = [20, 3, 3, 0, 1, 1];
-    assert_eq!(
-        protocol_alert(handshake_with(ccs.repeat(33))).0,
-        Alert::UNEXPECTED_MESSAGE
-    );
     let (sh, flight) = simple_records();
+    assert_eq!(
+        protocol_alert(handshake_with([sh.clone(), ccs.repeat(33)].concat())),
+        (
+            Alert::UNEXPECTED_MESSAGE,
+            "too many consecutive non-progress records".into()
+        )
+    );
     let mut input = [sh, flight].concat();
     let mut tx = RecordCipher::new(CipherSuite::Aes128GcmSha256, &simple_secret("s ap traffic"));
     for _ in 0..2 {
@@ -1139,4 +1142,135 @@ fn reject_all_zero_secret_wycheproof_shares_at_tls_boundary() {
         count += 1;
     }
     assert_eq!(count, 31);
+}
+
+/// Makes the first intermediate self-issued (a key rollover certificate) and applies `edit` to
+/// the CA directly above it, returning the edited chain and a root store containing the path.
+fn self_issued_below(edit: impl Fn(&mut Certificate)) -> (Vec<Certificate>, RootStore) {
+    let mut c = chain("chatgpt.com");
+    let path = verify_chain(&c, &roots(), "chatgpt.com", test_now()).unwrap();
+    let issuer = c[1].raw_issuer.clone();
+    c[1].raw_subject = issuer.clone();
+    c[0].raw_issuer = issuer;
+    let mut store = RootStore::new();
+    let above = &path[2];
+    match c.iter().position(|x| x == above) {
+        Some(k) => {
+            edit(&mut c[k]);
+            store.add(path.last().unwrap().clone());
+        }
+        None => {
+            let mut anchor = above.clone();
+            edit(&mut anchor);
+            store.add(anchor);
+        }
+    }
+    (c, store)
+}
+
+#[test]
+fn path_length_counts_self_issued_intermediates() {
+    let (c, store) = self_issued_below(|_| {});
+    assert!(verify_chain(&c, &store, "chatgpt.com", test_now()).is_ok());
+    let (c, store) = self_issued_below(|ca| ca.basic_constraints = Some((true, Some(0))));
+    assert!(verify_chain(&c, &store, "chatgpt.com", test_now()).is_err());
+}
+
+#[test]
+fn name_constraints_cover_self_issued_intermediates() {
+    let (mut c, store) = self_issued_below(|ca| {
+        ca.name_constraints = Some(super::x509::NameConstraints {
+            excluded_dns: vec!["private.example.org".into()],
+            ..Default::default()
+        })
+    });
+    assert!(verify_chain(&c, &store, "chatgpt.com", test_now()).is_ok());
+    c[1].dns_names = vec!["private.example.org".into()];
+    assert!(verify_chain(&c, &store, "chatgpt.com", test_now()).is_err());
+}
+
+#[test]
+fn mismatched_key_identifiers_are_tried_last() {
+    let mut c = chain("chatgpt.com");
+    c[1].subject_key_id = Some(vec![0xff; 20]);
+    verify_chain(&c, &roots(), "chatgpt.com", test_now()).unwrap();
+}
+
+#[test]
+fn chains_through_distrusted_keys_are_rejected() {
+    let c = chain("chatgpt.com");
+    let hash =
+        crate::encoding::hex_encode(crate::crypto::sha256(c[1].raw_subject_public_key_info()));
+    let other = "00".repeat(32);
+    let verify = |list: &[&str]| {
+        super::verify::verify_chain_with(&c, &roots(), "chatgpt.com", test_now(), list)
+    };
+    assert!(verify(&[other.as_str()]).is_ok());
+    assert!(
+        matches!(verify(&[hash.as_str()]), Err(VerifyError::Invalid(e)) if e == "x509: no valid chains built")
+    );
+}
+
+#[test]
+fn leaf_validity_is_checked_before_the_hostname() {
+    let c = chain("chatgpt.com");
+    let after = c[0].not_after + 1;
+    assert!(matches!(
+        verify_chain(&c, &roots(), "wrong.example", after),
+        Err(VerifyError::Expired(_))
+    ));
+}
+
+#[test]
+fn record_versions_and_compatibility_ccs_follow_go() {
+    let ccs = [20, 3, 3, 0, 1, 1];
+    let (sh, flight) = simple_records();
+    assert!(handshake_with([sh.clone(), ccs.to_vec(), flight.clone()].concat()).is_ok());
+    // Go rejects a CCS before the ServerHello and a malformed CCS payload.
+    assert_eq!(
+        protocol_alert(handshake_with(
+            [ccs.to_vec(), sh.clone(), flight.clone()].concat()
+        ))
+        .0,
+        Alert::UNEXPECTED_MESSAGE
+    );
+    let bad_ccs = [20, 3, 3, 0, 1, 2];
+    assert_eq!(
+        protocol_alert(handshake_with(
+            [sh.clone(), bad_ccs.to_vec(), flight.clone()].concat()
+        ))
+        .0,
+        Alert::DECODE_ERROR
+    );
+    // After the ServerHello every record must carry version 0x0303.
+    let mut old = flight.clone();
+    old[2] = 1;
+    assert_eq!(
+        protocol_alert(handshake_with([sh.clone(), old].concat())),
+        (
+            Alert::PROTOCOL_VERSION,
+            "received record with version 301 when expecting version 303".into()
+        )
+    );
+    // A handshake message must not be split around a CCS.
+    let secret = simple_secret("s hs traffic");
+    let (_, plain) = RecordCipher::new(CipherSuite::Aes128GcmSha256, &secret)
+        .open(&flight[..5], &flight[5..])
+        .unwrap();
+    let split = |middle: &[u8]| {
+        let mut tx = RecordCipher::new(CipherSuite::Aes128GcmSha256, &secret);
+        let first = tx.seal(22, &plain[..10]).unwrap();
+        [
+            sh.clone(),
+            first,
+            middle.to_vec(),
+            tx.seal(22, &plain[10..]).unwrap(),
+        ]
+        .concat()
+    };
+    assert!(handshake_with(split(&[])).is_ok());
+    assert_eq!(
+        protocol_alert(handshake_with(split(&ccs))).0,
+        Alert::UNEXPECTED_MESSAGE
+    );
 }

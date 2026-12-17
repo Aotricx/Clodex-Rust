@@ -305,6 +305,17 @@ impl<S: Read + Write> TlsStream<S> {
             if self.rbuf.len() >= HEADER_LEN {
                 let ct = self.rbuf[0];
                 let len = usize::from(u16::from_be_bytes([self.rbuf[3], self.rbuf[4]]));
+                // After the (retry) ServerHello every record carries 0x0303 (Go haveVers).
+                let version = u16::from_be_bytes([self.rbuf[1], self.rbuf[2]]);
+                if self.suite_negotiated && version != hs::TLS12 {
+                    return Err(self.fatal(
+                        Alert::PROTOCOL_VERSION,
+                        format!(
+                            "received record with version {version:x} when expecting version {:x}",
+                            hs::TLS12
+                        ),
+                    ));
+                }
                 let valid_type = matches!(
                     ct,
                     CT_CHANGE_CIPHER_SPEC | CT_ALERT | CT_HANDSHAKE | CT_APPLICATION_DATA
@@ -358,7 +369,12 @@ impl<S: Read + Write> TlsStream<S> {
         let (header, body) = raw.split_at(HEADER_LEN);
         let outer = header[0];
         if outer == CT_CHANGE_CIPHER_SPEC {
-            if !self.server_finished && body == [1] {
+            if body != [1] {
+                return Err(self.fatal(Alert::DECODE_ERROR, "malformed change_cipher_spec record"));
+            }
+            // Like Go: never before the ServerHello, never inside a fragmented handshake
+            // message. Unlike Go (which ignores it), RFC 8446 forbids it after Finished.
+            if self.suite_negotiated && !self.server_finished && self.hs_buf.is_empty() {
                 return Ok(None);
             }
             return Err(self.fatal(

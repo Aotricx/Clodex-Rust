@@ -602,4 +602,25 @@ mod tests {
         assert!(values.has("f") && !values.has("d"));
         assert_eq!(error.unwrap(), "invalid semicolon separator in query");
     }
+
+    #[test]
+    fn fuzz_urls_and_queries() {
+        let seed = b"https://user:p%40ss@[fe80::1%25en0]:8443/a%2Fb/../c;x?q=1&r=%zz&s#frag%20";
+        crate::tls::exercise_decoder(seed, 2048, |input| {
+            let text = String::from_utf8_lossy(input);
+            for url in [Url::parse(&text), Url::parse_request_uri(&text)]
+                .into_iter()
+                .flatten()
+            {
+                let _ = (url.hostname(), url.port(), url.query(), url.redacted());
+                let _ = (
+                    url.escaped_path(),
+                    url.escaped_fragment(),
+                    url.request_uri(),
+                );
+            }
+            let _ = parse_query(&text);
+            let _ = split_host_port(&text);
+        });
+    }
 }

@@ -263,4 +263,20 @@ mod tests {
         assert!(h.has_token("connection", "close"));
         assert!(!h.has_token("connection", "upgrade"));
     }
+
+    #[test]
+    fn fuzz_header_keys_and_tokens() {
+        let seed = b"x-forwarded-for: a, b\tc\r\nConnection: keep-alive, close";
+        crate::tls::exercise_decoder(seed, 2048, |input| {
+            let text = String::from_utf8_lossy(input);
+            let key = canonical_header_key(&text);
+            let _ = (
+                valid_header_field_name(&key),
+                valid_header_field_value(&text),
+            );
+            let mut h = Headers::new();
+            h.add("Connection", text.as_ref());
+            let _ = h.has_token("connection", "close");
+        });
+    }
 }
