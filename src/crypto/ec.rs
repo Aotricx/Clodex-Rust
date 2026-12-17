@@ -228,8 +228,25 @@ impl<const N: usize> CurveParams<N> {
     }
 
     /// Constant-time scalar multiplication: double-and-add-always with a masked select.
+    ///
+    /// The scalar is first replaced by `k + n` or `k + 2n`, whichever has bit `64 N` set (one of
+    /// them does, because `k < 2^(64 N) < 2n` for these full-width orders). That value is
+    /// congruent to `k` but always exactly `64 N + 1` bits long, so the ladder starts at `pt`
+    /// instead of the point at infinity and the leading zero bits of `k` cannot show in the
+    /// timing (the dudect harness measured exactly that leak on Apple silicon without DIT).
     fn mul_ct(&self, k: &[u64; N], pt: &Point<N>) -> Point<N> {
-        let mut acc = self.infinity();
+        let n = &self.n.m;
+        let mut k1 = *k;
+        let carry = add_masked(&mut k1, n, u64::MAX); // k + n
+        let mut k2 = k1;
+        add_masked(&mut k2, n, u64::MAX); // k + 2n, which carries whenever k + n did not
+        let use_k1 = value_barrier(0u64.wrapping_sub(carry));
+        let mut kf: [u64; N] = std::array::from_fn(|i| (k1[i] & use_k1) | (k2[i] & !use_k1));
+        wipe(&mut k1);
+        wipe(&mut k2);
+        // Bit 64 N of the padded scalar is set: start from `pt` and walk the bits below it.
+        let mut acc = *pt;
+        let k = &kf;
         for i in (0..64 * N).rev() {
             acc = self.add(&acc, &acc);
             let sum = self.add(&acc, pt);
@@ -244,6 +261,7 @@ impl<const N: usize> CurveParams<N> {
                 }
             }
         }
+        wipe(&mut kf);
         acc
     }
 
