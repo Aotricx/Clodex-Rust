@@ -1095,11 +1095,14 @@ fn rooted_ipv4_requires_ip_san_and_omits_sni() {
 #[test]
 fn bound_consecutive_ignored_records() {
     let ccs = [20, 3, 3, 0, 1, 1];
-    assert_eq!(
-        protocol_alert(handshake_with(ccs.repeat(33))).0,
-        Alert::UNEXPECTED_MESSAGE
-    );
     let (sh, flight) = simple_records();
+    assert_eq!(
+        protocol_alert(handshake_with([sh.clone(), ccs.repeat(33)].concat())),
+        (
+            Alert::UNEXPECTED_MESSAGE,
+            "too many consecutive non-progress records".into()
+        )
+    );
     let mut input = [sh, flight].concat();
     let mut tx = RecordCipher::new(CipherSuite::Aes128GcmSha256, &simple_secret("s ap traffic"));
     for _ in 0..2 {
@@ -1216,4 +1219,58 @@ fn leaf_validity_is_checked_before_the_hostname() {
         verify_chain(&c, &roots(), "wrong.example", after),
         Err(VerifyError::Expired(_))
     ));
+}
+
+#[test]
+fn record_versions_and_compatibility_ccs_follow_go() {
+    let ccs = [20, 3, 3, 0, 1, 1];
+    let (sh, flight) = simple_records();
+    assert!(handshake_with([sh.clone(), ccs.to_vec(), flight.clone()].concat()).is_ok());
+    // Go rejects a CCS before the ServerHello and a malformed CCS payload.
+    assert_eq!(
+        protocol_alert(handshake_with(
+            [ccs.to_vec(), sh.clone(), flight.clone()].concat()
+        ))
+        .0,
+        Alert::UNEXPECTED_MESSAGE
+    );
+    let bad_ccs = [20, 3, 3, 0, 1, 2];
+    assert_eq!(
+        protocol_alert(handshake_with(
+            [sh.clone(), bad_ccs.to_vec(), flight.clone()].concat()
+        ))
+        .0,
+        Alert::DECODE_ERROR
+    );
+    // After the ServerHello every record must carry version 0x0303.
+    let mut old = flight.clone();
+    old[2] = 1;
+    assert_eq!(
+        protocol_alert(handshake_with([sh.clone(), old].concat())),
+        (
+            Alert::PROTOCOL_VERSION,
+            "received record with version 301 when expecting version 303".into()
+        )
+    );
+    // A handshake message must not be split around a CCS.
+    let secret = simple_secret("s hs traffic");
+    let (_, plain) = RecordCipher::new(CipherSuite::Aes128GcmSha256, &secret)
+        .open(&flight[..5], &flight[5..])
+        .unwrap();
+    let split = |middle: &[u8]| {
+        let mut tx = RecordCipher::new(CipherSuite::Aes128GcmSha256, &secret);
+        let first = tx.seal(22, &plain[..10]).unwrap();
+        [
+            sh.clone(),
+            first,
+            middle.to_vec(),
+            tx.seal(22, &plain[10..]).unwrap(),
+        ]
+        .concat()
+    };
+    assert!(handshake_with(split(&[])).is_ok());
+    assert_eq!(
+        protocol_alert(handshake_with(split(&ccs))).0,
+        Alert::UNEXPECTED_MESSAGE
+    );
 }
