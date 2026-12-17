@@ -1,6 +1,6 @@
 # Porting guide: Go Clodex -> Rust
 
-Source of truth: the Go project at `../Clodex` (read-only; never edit it).
+Source of truth: the Go edition, https://github.com/Aotricx/Clodex (read-only; never edit it).
 Read its `OVERVIEW.md` (invariants), `ARCHITECTURE.md`, and the package you port, tests included.
 
 ## Rules
