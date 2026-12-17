@@ -1,6 +1,5 @@
 //! Decoding and validation of Anthropic Messages requests (Go `decode.go`).
 
-use super::goparse::{quote, to_lower};
 use super::*;
 use crate::encoding::STD_ENCODING;
 use crate::http::Url;
@@ -8,6 +7,7 @@ use crate::json::{
     DecodeError, decode_next, split_array, split_object, unmarshal_bool, unmarshal_f64,
     unmarshal_i64, unmarshal_string,
 };
+use crate::util::{go_lower, go_quote as quote};
 
 const KNOWN_REQUEST_FIELDS: &[&str] = &[
     "model",
@@ -270,7 +270,7 @@ fn decode_content(raw: &Raw, path: &str) -> Result<Vec<ContentBlock>> {
 fn decode_content_block(raw: Raw, path: &str) -> Result<ContentBlock> {
     let object = decode_object(&raw, path)?;
     let block_type = required_nonempty_string(&object, "type", &format!("{path}.type"))?;
-    let decoded_type = to_lower(&block_type);
+    let decoded_type = go_lower(&block_type);
     let mut block = ContentBlock {
         r#type: block_type,
         ..ContentBlock::default()

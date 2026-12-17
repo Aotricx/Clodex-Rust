@@ -121,7 +121,7 @@ pub fn go_quote(s: &str) -> String {
             c if (c as u32) < 0x20 || c as u32 == 0x7f => {
                 out.push_str(&format!("\\x{:02x}", c as u32));
             }
-            c if c.is_control() => {
+            c if !go_is_print(c) => {
                 let n = c as u32;
                 if n <= 0xffff {
                     out.push_str(&format!("\\u{n:04x}"));
@@ -134,6 +134,34 @@ pub fn go_quote(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+fn go_is_print(character: char) -> bool {
+    let codepoint = u32::from(character);
+    if codepoint < 0x80 {
+        return (0x20..0x7f).contains(&codepoint);
+    }
+    if character.is_control() || character.is_whitespace() || (codepoint & 0xfffe) == 0xfffe {
+        return false;
+    }
+    !matches!(codepoint,
+        0x00ad | 0x0600..=0x0605 | 0x061c | 0x06dd | 0x070f | 0x0890..=0x0891 | 0x08e2
+        | 0x180e | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2064 | 0x2066..=0x206f
+        | 0xe000..=0xf8ff | 0xfdd0..=0xfdef | 0xfeff | 0xfff0..=0xfffb | 0x110bd
+        | 0x110cd | 0x13430..=0x1343f | 0x1bca0..=0x1bca3 | 0x1d173..=0x1d17a
+        | 0xe0001 | 0xe0020..=0xe007f | 0xf0000..=0x10ffff)
+}
+
+pub(crate) fn go_lower(s: &str) -> String {
+    s.chars()
+        .map(|character| {
+            if character == '\u{130}' {
+                'i'.to_string()
+            } else {
+                character.to_lowercase().collect()
+            }
+        })
+        .collect()
 }
 
 fn invalid_duration(orig: &str) -> String {
@@ -582,6 +610,10 @@ pub fn format_rfc3339(t: SystemTime) -> String {
     format_rfc3339_nano(from_unix(secs, 0))
 }
 
+pub(crate) fn format_unix_seconds(seconds: i64) -> String {
+    format_rfc3339(from_unix(seconds, 0))
+}
+
 /// Parses a Go `time.RFC3339` / `time.RFC3339Nano` timestamp
 /// ("2006-01-02T15:04:05[.999999999](Z|±07:00)"), returning the UTC instant.
 /// Like Go, a fractional second may use '.' or ','.
@@ -948,6 +980,12 @@ impl<K: Into<String>, V: Into<String>> FromIterator<(K, V)> for Values {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn go_lower_matches_simple_unicode_case_mapping() {
+        assert_eq!(go_lower("Tool_Use"), "tool_use");
+        assert_eq!(go_lower("\u{130}MAGE"), "image");
+    }
 
     #[test]
     fn duration_string_matches_go() {

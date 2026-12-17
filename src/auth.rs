@@ -12,13 +12,13 @@ mod login;
 mod refresh;
 mod store;
 #[cfg(test)]
-pub(crate) mod test_support;
-#[cfg(test)]
 mod tests;
 
 pub use claims::{CODEX_CLI_SOURCE, Claims, Summary, normalize_plan, parse_jwt_claims};
 pub use error::AuthError;
 pub use refresh::{Coordinator, Credentials};
+#[cfg(test)]
+pub(crate) use store::RawFields;
 pub use store::{
     File, Store, Tokens, codex_auth_path, codex_auth_path_from_env, resolve_codex_auth_path,
 };

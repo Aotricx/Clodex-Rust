@@ -757,8 +757,8 @@ fn set_pinned_headers(
         "User-Agent",
         format!(
             "{DEFAULT_ORIGINATOR}/{CODEX_PROTOCOL_VERSION} ({} {}) clodex/{DEFAULT_PRODUCT_VERSION}",
-            go_os(),
-            go_arch()
+            catalog::go_os(),
+            catalog::go_arch()
         ),
     );
     headers.set("Accept", "text/event-stream");
@@ -769,26 +769,6 @@ fn set_pinned_headers(
         .is_some_and(|reasoning| reasoning.context == Some(ReasoningContext::AllTurns))
     {
         headers.set("x-openai-internal-codex-responses-lite", "true");
-    }
-}
-
-/// Go's `runtime.GOOS`.
-fn go_os() -> &'static str {
-    match std::env::consts::OS {
-        "macos" => "darwin",
-        other => other,
-    }
-}
-
-/// Go's `runtime.GOARCH`.
-fn go_arch() -> &'static str {
-    match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        "x86" => "386",
-        "powerpc64" => "ppc64",
-        "loongarch64" => "loong64",
-        other => other,
     }
 }
 

@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use super::*;
-use crate::auth::test_support::{TempDir, with_env};
 use crate::auth::{CODEX_CLI_SOURCE, Store};
 use crate::encoding::RAW_URL_ENCODING;
 use crate::json::{self, Value, obj};
+use crate::testutil::{TempDir, with_env};
 use crate::util::{from_unix, parse_rfc3339};
 
 type Login = Box<dyn Fn(&Cancel, Option<Opener>) -> Result<TokenSet, OAuthError> + Send + Sync>;

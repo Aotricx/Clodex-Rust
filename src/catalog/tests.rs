@@ -8,12 +8,12 @@ use std::time::{Duration, SystemTime};
 
 use super::discovery::{discovery_error_message, go_arch, go_os, parse_live_catalog};
 use super::*;
-use crate::auth::test_support::{TempDir, synthetic_jwt};
 use crate::auth::{Coordinator, Store};
 use crate::http::testing::TestServer;
 use crate::http::{ResponseWriter, ServerRequest};
 use crate::json::{obj, quote};
 use crate::oauth::{self, TokenSet};
+use crate::testutil::{TempDir, synthetic_jwt};
 use crate::util::{Cancel, parse_rfc3339};
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -1438,7 +1438,7 @@ fn manager_live_waiter_retries_canceled_leader() {
         entered.wait();
         let waiter_manager = Arc::clone(&manager);
         let waiter = thread::spawn(move || waiter_manager.resolve(&Cancel::new()));
-        crate::auth::test_support::wait_until("the waiter joins the refresh", || {
+        crate::testutil::wait_until("the waiter joins the refresh", || {
             manager.flight_waiters() == 1
         });
         leader_cancel.cancel();

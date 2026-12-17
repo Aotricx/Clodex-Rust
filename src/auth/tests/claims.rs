@@ -1,10 +1,10 @@
 use std::time::{Duration, SystemTime};
 
-use crate::auth::test_support::*;
 use crate::auth::{Claims, normalize_plan, parse_jwt_claims};
 use crate::crypto::sha256;
 use crate::encoding::{RAW_URL_ENCODING, hex_encode};
 use crate::json::{self, Value, obj};
+use crate::testutil::*;
 use crate::util::{from_unix, parse_rfc3339};
 
 /// A token with exactly this payload text.

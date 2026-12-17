@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use crate::auth::Store;
-use crate::auth::test_support::*;
 use crate::json::{self, Value, obj};
 use crate::oauth::TokenSet;
+use crate::testutil::*;
 use crate::util::{from_unix, parse_rfc3339, zero_time};
 
 #[test]

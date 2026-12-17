@@ -26,7 +26,7 @@ const TIMESTAMP_RANGE: std::ops::Range<i64> = -62_167_219_200..253_402_300_800;
 /// always run before this lock is acquired.
 pub(super) static PROCESS_UPDATE: RwLock<()> = RwLock::new(());
 
-pub(super) type RawFields = BTreeMap<String, Raw>;
+pub(crate) type RawFields = BTreeMap<String, Raw>;
 
 /// The Codex CLI auth.json shape used by ChatGPT OAuth. Unknown fields remain attached to
 /// `File` and [`Tokens`] across read/update/write cycles.
@@ -36,7 +36,7 @@ pub struct File {
     pub openai_api_key: Option<String>,
     pub tokens: Tokens,
     pub last_refresh: SystemTime,
-    pub(super) raw: RawFields,
+    pub(crate) raw: RawFields,
 }
 
 impl Default for File {
@@ -69,7 +69,7 @@ pub struct Tokens {
     pub access_token: String,
     pub refresh_token: String,
     pub account_id: Option<String>,
-    pub(super) raw: RawFields,
+    pub(crate) raw: RawFields,
 }
 
 impl fmt::Debug for Tokens {

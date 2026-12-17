@@ -34,3 +34,6 @@ pub mod translate;
 pub mod unicode;
 pub mod upstream;
 pub mod util;
+
+#[cfg(test)]
+pub(crate) mod testutil;

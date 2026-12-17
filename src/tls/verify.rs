@@ -250,15 +250,15 @@ fn check_validity(c: &Certificate, now: i64) -> Result<(), VerifyError> {
     if now < c.not_before {
         return Err(VerifyError::Expired(format!(
             "x509: certificate has expired or is not yet valid: current time {} is before {}",
-            format_time(now),
-            format_time(c.not_before)
+            crate::util::format_unix_seconds(now),
+            crate::util::format_unix_seconds(c.not_before)
         )));
     }
     if now > c.not_after {
         return Err(VerifyError::Expired(format!(
             "x509: certificate has expired or is not yet valid: current time {} is after {}",
-            format_time(now),
-            format_time(c.not_after)
+            crate::util::format_unix_seconds(now),
+            crate::util::format_unix_seconds(c.not_after)
         )));
     }
     Ok(())
@@ -336,28 +336,6 @@ fn check_name_constraints(
     Ok(())
 }
 
-/// Formats Unix seconds as RFC 3339 (UTC) for error messages.
-pub(crate) fn format_time(t: i64) -> String {
-    let days = t.div_euclid(86400);
-    let secs = t.rem_euclid(86400);
-    // civil_from_days (Howard Hinnant)
-    let z = days + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
-        secs / 3600,
-        secs % 3600 / 60,
-        secs % 60
-    )
-}
-
 /// Current Unix time in seconds.
 pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
@@ -367,12 +345,16 @@ pub(crate) fn unix_now() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn formats_time() {
-        assert_eq!(format_time(0), "1970-01-01T00:00:00Z");
-        assert_eq!(format_time(1709208000), "2024-02-29T12:00:00Z");
-        assert_eq!(format_time(2524607999), "2049-12-31T23:59:59Z");
+        assert_eq!(crate::util::format_unix_seconds(0), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            crate::util::format_unix_seconds(1709208000),
+            "2024-02-29T12:00:00Z"
+        );
+        assert_eq!(
+            crate::util::format_unix_seconds(2524607999),
+            "2049-12-31T23:59:59Z"
+        );
     }
 }

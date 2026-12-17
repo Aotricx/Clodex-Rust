@@ -9,7 +9,6 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::auth::fsutil;
 use crate::auth::lock::lock_auth;
 use crate::auth::store::{PROCESS_UPDATE, RawFields};
-use crate::auth::test_support::*;
 use crate::auth::{
     AuthError, File, Store, codex_auth_path, codex_auth_path_from_env, resolve_codex_auth_path,
 };
@@ -17,6 +16,7 @@ use crate::crypto::sha256;
 use crate::encoding::hex_encode;
 use crate::json::{self, Map, Value, obj};
 use crate::oauth::BoxError;
+use crate::testutil::*;
 use crate::util::{Cancel, format_rfc3339, parse_rfc3339};
 
 fn valid_auth_map(access_expiry: SystemTime, last_refresh: SystemTime) -> Value {

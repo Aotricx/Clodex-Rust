@@ -9,12 +9,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::auth::lock::lock_auth;
 use crate::auth::refresh::{coalescing_path, flights};
-use crate::auth::test_support::*;
 use crate::auth::{AuthError, Coordinator, Credentials, File, Store};
 use crate::http::testing::TestServer;
 use crate::http::{self, Body, Headers, ResponseWriter, ServerRequest};
 use crate::json::{self, obj};
 use crate::oauth::{self, TokenSet};
+use crate::testutil::*;
 use crate::util::{Cancel, parse_rfc3339};
 
 fn fixed_now() -> SystemTime {

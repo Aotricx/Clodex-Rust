@@ -1,4 +1,4 @@
-//! Helpers for tests that touch auth files. Every file lives in a fresh temporary directory.
+//! Shared test helpers for filesystem-backed auth tests.
 
 use std::env;
 use std::ffi::OsStr;
@@ -9,8 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use super::store::RawFields;
-use super::{File, Tokens};
+use crate::auth::{File, RawFields, Tokens};
 use crate::encoding::RAW_URL_ENCODING;
 use crate::json::{self, Raw, Value, obj};
 use crate::oauth::TokenSet;
@@ -18,14 +17,12 @@ use crate::util::{from_unix, unix_parts};
 
 pub(crate) const HOUR: Duration = Duration::from_secs(3600);
 pub(crate) const DAY: Duration = Duration::from_secs(24 * 3600);
-/// Generous: only reached when something hangs.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(20);
 
-/// Go `t.TempDir()`.
 pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
-    pub fn new() -> TempDir {
+    pub(crate) fn new() -> TempDir {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let name = format!(
             "clodex-auth-test-{}-{}",
@@ -37,12 +34,10 @@ impl TempDir {
         fs::create_dir(&path).unwrap();
         TempDir(path)
     }
-
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
-
-    pub fn join(&self, name: impl AsRef<Path>) -> PathBuf {
+    pub(crate) fn join(&self, name: impl AsRef<Path>) -> PathBuf {
         self.0.join(name)
     }
 }
@@ -53,8 +48,6 @@ impl Drop for TempDir {
     }
 }
 
-/// Go `t.Setenv`: the environment is process-wide, so `body` runs in a child test process.
-/// `test` is the full path of the calling test.
 pub(crate) fn with_env(test: &str, name: &str, value: &OsStr, body: impl FnOnce()) {
     const CHILD: &str = "CLODEX_TEST_CHILD";
     if env::var(CHILD).is_ok_and(|child| child == test) {
@@ -82,23 +75,18 @@ pub(crate) fn wait_until(what: &str, condition: impl Fn() -> bool) {
     }
 }
 
-/// The current time in whole seconds.
 pub(crate) fn now_seconds() -> SystemTime {
     from_unix(unix(SystemTime::now()), 0)
 }
-
-pub(crate) fn unix(t: SystemTime) -> i64 {
-    unix_parts(t).0
+pub(crate) fn unix(time: SystemTime) -> i64 {
+    unix_parts(time).0
 }
-
 pub(crate) fn raw(source: &str) -> Raw {
     Raw::new_unchecked(source)
 }
-
 pub(crate) fn raw_fields(name: &str, source: &str) -> RawFields {
     RawFields::from([(name.to_owned(), raw(source))])
 }
-
 pub(crate) fn synthetic_jwt(payload: Value) -> String {
     [
         r#"{"alg":"none","typ":"JWT"}"#,
@@ -108,22 +96,19 @@ pub(crate) fn synthetic_jwt(payload: Value) -> String {
     .map(|part| RAW_URL_ENCODING.encode(part))
     .join(".")
 }
-
-/// `{"https://api.openai.com/auth": {name: value, ...}}`.
 pub(crate) fn auth_claims<const N: usize>(claims: [(&str, Value); N]) -> Value {
     obj([("https://api.openai.com/auth", obj(claims))])
 }
-
-pub(crate) fn exp(t: SystemTime) -> (&'static str, Value) {
-    ("exp", unix(t).into())
+pub(crate) fn exp(time: SystemTime) -> (&'static str, Value) {
+    ("exp", unix(time).into())
 }
 
 pub(crate) fn valid_auth_file(access_expiry: SystemTime, last_refresh: SystemTime) -> File {
-    let mut id_claims = auth_claims([
+    let mut claims = auth_claims([
         ("chatgpt_plan_type", "pro".into()),
         ("chatgpt_account_id", "account-claim-secret-marker".into()),
     ]);
-    id_claims
+    claims
         .as_object_mut()
         .unwrap()
         .insert("email", "user-secret@example.test");
@@ -131,7 +116,7 @@ pub(crate) fn valid_auth_file(access_expiry: SystemTime, last_refresh: SystemTim
         auth_mode: "chatgpt".into(),
         openai_api_key: Some("api-key-secret-marker".into()),
         tokens: Tokens {
-            id_token: synthetic_jwt(id_claims),
+            id_token: synthetic_jwt(claims),
             access_token: synthetic_jwt(obj([
                 exp(access_expiry),
                 ("marker", "access-token-secret-marker".into()),
@@ -145,24 +130,21 @@ pub(crate) fn valid_auth_file(access_expiry: SystemTime, last_refresh: SystemTim
     }
 }
 
-/// Go `json.Marshal(file)`.
 pub(crate) fn encode(file: &File) -> String {
     json::to_string(&file.to_json().unwrap())
 }
-
 pub(crate) fn write_file_value(path: &Path, file: &File) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, encode(file)).unwrap();
 }
-
 pub(crate) fn complete_login_tokens() -> TokenSet {
-    let mut id_claims = auth_claims([("chatgpt_account_id", "login-account-secret".into())]);
-    id_claims
+    let mut claims = auth_claims([("chatgpt_account_id", "login-account-secret".into())]);
+    claims
         .as_object_mut()
         .unwrap()
         .insert("email", "login-secret@example.test");
     TokenSet {
-        id_token: synthetic_jwt(id_claims),
+        id_token: synthetic_jwt(claims),
         access_token: synthetic_jwt(obj([
             exp(SystemTime::now() + HOUR),
             ("marker", "login-access-secret".into()),
@@ -172,14 +154,11 @@ pub(crate) fn complete_login_tokens() -> TokenSet {
         expires_in: 0,
     }
 }
-
 #[cfg(unix)]
 pub(crate) fn mode(path: &Path) -> u32 {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
-
-/// `false` if this system does not permit symlinks.
 pub(crate) fn symlink(target: &Path, link: &Path) -> bool {
     #[cfg(unix)]
     let result = std::os::unix::fs::symlink(target, link);

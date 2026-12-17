@@ -8,14 +8,15 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use super::*;
-use crate::auth::test_support::TempDir;
 use crate::auth::{Coordinator, Store};
+use crate::catalog::{go_arch, go_os};
 use crate::codexwire::{ContentItem, InputItem, InputText, Message, Reasoning};
 use crate::encoding::RAW_URL_ENCODING;
 use crate::http::testing::TestServer;
 use crate::http::{ErrorKind, ResponseWriter, ServerRequest};
 use crate::json::obj;
 use crate::oauth::{self, TokenSet};
+use crate::testutil::TempDir;
 use crate::util::format_rfc3339_nano;
 
 const COMPLETED_SSE: &str =
@@ -434,11 +435,7 @@ fn client_automatically_dumps_redacted_non_success_pair() {
     let files = wire_dumps(dump_dir.path());
     assert_eq!(files.len(), 1, "dump files = {files:?}");
     #[cfg(unix)]
-    assert_eq!(
-        crate::auth::test_support::mode(&files[0]),
-        0o600,
-        "dump mode"
-    );
+    assert_eq!(crate::testutil::mode(&files[0]), 0o600, "dump mode");
     let dump = fs::read_to_string(&files[0]).unwrap();
     for secret in [
         "fake-access-token",

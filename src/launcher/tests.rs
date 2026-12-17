@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use super::proxy::MAX_HEALTH_RESPONSE_BYTES;
 use super::*;
-use crate::auth::test_support::TempDir;
 use crate::catalog::{Model, ReasoningLevel, Source};
 use crate::http::server::{ResponseWriter, Server, ServerConfig, ServerRequest};
 use crate::http::testing::TestServer;
 use crate::json::{self, Value};
+use crate::testutil::TempDir;
 
 fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()

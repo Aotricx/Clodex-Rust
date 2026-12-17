@@ -21,6 +21,7 @@ use decode::{Slot, StructList, decode_struct};
 pub use discovery::{
     DiscoveryClient, DiscoveryHttpError, HTTP_TIMEOUT, MODELS_ENDPOINT, Manager, Resolution,
 };
+pub(crate) use discovery::{go_arch, go_os};
 
 pub const BACKEND_URL: &str = "https://chatgpt.com/backend-api/codex";
 /// Must match the version advertised by the Responses transport.

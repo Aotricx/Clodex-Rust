@@ -2,12 +2,11 @@
 //! the proxy boundary.
 
 mod decode;
-mod goparse;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use crate::util::go_quote;
 pub use decode::{decode_count_tokens_request, decode_request};
-pub(crate) use goparse::quote as go_quote;
 
 use crate::json::{self, Raw, Value};
 use std::collections::BTreeMap;
