@@ -86,7 +86,7 @@ You'll need Claude Code installed (`claude` on your `PATH`), an active ChatGPT s
 
 ### 1. Install
 
-Each [GitHub release](https://github.com/Aotricx/Clodex/releases/latest) includes six static binaries and matching `.sha256` checksum files:
+Each [GitHub release](https://github.com/Aotricx/Clodex/releases/latest) includes six platform binaries and matching `.sha256` checksum files:
 
 - `clodex-darwin-arm64`, `clodex-darwin-amd64`
 - `clodex-linux-arm64`, `clodex-linux-amd64`
