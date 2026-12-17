@@ -970,3 +970,18 @@ fn issuer_constraints_cover_wildcards_mapped_ips_and_intermediates() {
         matches!(verify_chain(&c,&constrained,"public.example.org",test_now()),Err(VerifyError::Invalid(e)) if e.contains("name constraints"))
     );
 }
+
+#[test]
+fn large_extension_block_rejects_late_duplicate() {
+    let mut block = Vec::new();
+    for id in 0..16000u16 {
+        block.extend_from_slice(&id.to_be_bytes());
+        block.extend_from_slice(&[0, 0]);
+    }
+    assert_eq!(
+        super::handshake::parse_extensions(&block).unwrap().len(),
+        16000
+    );
+    block.extend_from_within(0..4);
+    assert!(super::handshake::parse_extensions(&block).is_none());
+}

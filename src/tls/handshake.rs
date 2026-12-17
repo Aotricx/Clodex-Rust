@@ -219,10 +219,11 @@ impl ServerHello<'_> {
 pub(crate) fn parse_extensions(block: &[u8]) -> Option<Vec<(u16, &[u8])>> {
     let mut r = Reader::new(block);
     let mut out: Vec<(u16, &[u8])> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     while !r.is_empty() {
         let t = r.u16()?;
         let body = r.vec16()?;
-        if out.iter().any(|(ty, _)| *ty == t) {
+        if !seen.insert(t) {
             return None;
         }
         out.push((t, body));

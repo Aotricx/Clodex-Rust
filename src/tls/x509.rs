@@ -260,7 +260,7 @@ impl Certificate {
             let mut wrapper = Der::new(exts);
             let mut list = wrapper.sequence()?;
             wrapper.finish()?;
-            let mut seen: Vec<&[u8]> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
             while !list.is_empty() {
                 let mut ext = list.sequence()?;
                 let oid = ext.expect(der::TAG_OID)?;
@@ -271,10 +271,9 @@ impl Certificate {
                 };
                 let value = ext.expect(der::TAG_OCTET_STRING)?;
                 ext.finish()?;
-                if seen.contains(&oid) {
+                if !seen.insert(oid) {
                     return Err(perr("duplicate extension"));
                 }
-                seen.push(oid);
                 c.parse_extension(oid, critical, value)?;
             }
         }

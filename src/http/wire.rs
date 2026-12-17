@@ -88,7 +88,7 @@ pub(crate) fn read_headers(
         if !text.starts_with([' ', '\t']) {
             lines.push(text.into_owned());
         } else if let Some(previous) = lines.last_mut() {
-            *previous = previous.trim_end_matches([' ', '\t']).to_string();
+            previous.truncate(previous.trim_end_matches([' ', '\t']).len());
             previous.push(' ');
             previous.push_str(text.trim_matches([' ', '\t']));
         } else {
@@ -424,5 +424,16 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn long_folded_header_preserves_values() {
+        let input = format!("X: first  \r\n{}\r\n", "  next\t\r\n".repeat(8192));
+        let mut budget = input.len();
+        let headers = read_headers(&mut input.as_bytes(), &mut budget).unwrap();
+        assert_eq!(
+            headers.get_str("X"),
+            format!("first{}", " next".repeat(8192))
+        );
     }
 }
