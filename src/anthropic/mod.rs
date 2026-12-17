@@ -7,6 +7,7 @@ mod goparse;
 mod tests;
 
 pub use decode::{decode_count_tokens_request, decode_request};
+pub(crate) use goparse::quote as go_quote;
 
 use crate::json::{self, Raw, Value};
 use std::collections::BTreeMap;
@@ -21,6 +22,9 @@ pub struct MessageRequest {
     pub messages: Vec<Message>,
     pub system: Vec<ContentBlock>,
     pub tools: Vec<Tool>,
+    /// Whether `tools` was present (Go: `Tools` is nil only when the field was absent; an empty
+    /// array decodes to an empty non-nil slice, which translation forwards as `"tools":[]`).
+    pub tools_present: bool,
     pub tool_choice: Option<ToolChoice>,
     pub thinking: Option<ThinkingConfig>,
     pub output_config: Option<OutputConfig>,

@@ -43,7 +43,7 @@ fn is_print(c: char) -> bool {
 }
 
 /// Go `strconv.Quote` (the `%q` verb on a string).
-pub(super) fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {

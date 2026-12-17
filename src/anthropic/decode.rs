@@ -151,6 +151,7 @@ fn decode(body: &[u8], require_max_tokens: bool) -> Result<MessageRequest> {
     }
     if let Some(tools_raw) = object.get("tools") {
         req.tools = decode_tools(tools_raw)?;
+        req.tools_present = true;
     }
     if let Some(choice_raw) = object.get("tool_choice") {
         req.tool_choice = Some(decode_tool_choice(choice_raw)?);
