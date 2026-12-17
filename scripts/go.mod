@@ -1,0 +1,8 @@
+// Generators for the Rust port's embedded tables. Not part of the Rust build.
+module github.com/Aotricx/Clodex/rust-scripts
+
+go 1.26.0
+
+require github.com/tiktoken-go/tokenizer v0.8.1
+
+require github.com/dlclark/regexp2/v2 v2.5.1 // indirect

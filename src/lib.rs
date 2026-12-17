@@ -29,5 +29,6 @@ pub mod status;
 pub mod stopscan;
 pub mod tokenizer;
 pub mod translate;
+pub mod unicode;
 pub mod upstream;
 pub mod util;
