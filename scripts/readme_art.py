@@ -169,7 +169,7 @@ def tiles(t, edition):
             ("1", "static binary, CGO off"),
             ("0", "API keys needed"),
             ("6", "release targets"),
-            ("0", "errors in 102,875 soak requests"),
+            ("0", "errors in a 30-minute soak"),
         ]
     w, h, gap = 880, 112, 16
     tw = (w - gap * 3) / 4

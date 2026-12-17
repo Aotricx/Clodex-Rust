@@ -1,9 +1,9 @@
-<h1 align="center">
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
     <img src="docs/assets/hero-light.svg" alt="Clodex, Rust edition: Claude Code talks to Clodex on 127.0.0.1:8484, which talks to the ChatGPT Codex backend" width="880">
   </picture>
-</h1>
+</p>
 
 <p align="center">
   <a href="https://github.com/Aotricx/Clodex-Rust/actions/workflows/test.yml"><img src="https://github.com/Aotricx/Clodex-Rust/actions/workflows/test.yml/badge.svg?branch=main" alt="Test status"></a>
