@@ -303,9 +303,10 @@ fn run<T, R>(
     let n = samples();
     #[cfg(target_arch = "aarch64")]
     if std::env::var_os("CLODEX_DUDECT_DIT").is_some() {
-        // SAFETY: sets PSTATE.DIT (data-independent timing) for this thread; FEAT_DIT is
-        // mandatory from Armv8.4 and present on all Apple silicon.
-        unsafe { std::arch::asm!("msr dit, #1", options(nostack)) };
+        // Keep DIT set for the rest of this thread's run. The guard checks for FEAT_DIT and
+        // uses the generic register name: `msr dit, #1` only assembles where the target
+        // enables FEAT_DIT (Apple), not on generic aarch64 Linux or Windows.
+        std::mem::forget(crate::crypto::ct::DitGuard::new());
     }
     let mut worst = f64::INFINITY;
     for i in 1..=ATTEMPTS {
