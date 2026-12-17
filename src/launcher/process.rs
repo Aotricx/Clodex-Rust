@@ -71,6 +71,33 @@ fn signal_name(signal: i32) -> String {
     }
 }
 
+/// Stops this process's standard handles from leaking into every child.
+///
+/// Rust spawns with `bInheritHandles`, so a child inherits every inheritable handle, not just the
+/// ones it was given. When the caller's stdout is a pipe, the detached `clodex serve` would hold
+/// its write end and the caller (a script capturing `clodex claude` output) would wait forever.
+/// Go limits inheritance with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`; clearing the flag here gets the
+/// same result, since `Stdio::inherit` hands a child its own inheritable duplicate.
+#[cfg(windows)]
+pub(super) fn std_handles_not_inheritable() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(id: u32) -> isize;
+        fn SetHandleInformation(handle: isize, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE as u32 (-10, -11, -12).
+    for id in [0xFFFF_FFF6u32, 0xFFFF_FFF5, 0xFFFF_FFF4] {
+        // SAFETY: plain Win32 calls; a null or invalid handle makes them fail harmlessly.
+        unsafe {
+            let handle = GetStdHandle(id);
+            if handle != 0 && handle != -1 {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
 /// The process-group setting a detached child gets: a new process group (`setpgid(0, 0)`) on
 /// Unix, `CREATE_NEW_PROCESS_GROUP` on Windows. `None` when not detached.
 pub(super) fn process_group(detach: bool) -> Option<u32> {
@@ -147,6 +174,8 @@ pub fn spawn_command(cancel: &Cancel, command: Command) -> Result<Arc<dyn Proces
         return Err(Error::new("spawn command: executable path is required"));
     }
     cancel.check().map_err(|_| Error::canceled())?;
+    #[cfg(windows)]
+    std_handles_not_inheritable();
     let mut child = std::process::Command::new(&command.path);
     child.args(&command.args).env_clear();
     // Go os/exec.addCriticalEnv preserves SYSTEMROOT for Winsock and

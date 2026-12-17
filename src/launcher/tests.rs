@@ -1436,3 +1436,25 @@ fn environment_value<'a>(environment: &'a [String], target: &str) -> Option<&'a 
         key.eq_ignore_ascii_case(target).then_some(value)
     })
 }
+
+#[cfg(windows)]
+#[test]
+fn spawning_clears_inheritance_on_std_handles() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(id: u32) -> isize;
+        fn GetHandleInformation(handle: isize, flags: *mut u32) -> i32;
+    }
+    process::std_handles_not_inheritable();
+    for id in [0xFFFF_FFF6u32, 0xFFFF_FFF5, 0xFFFF_FFF4] {
+        let mut flags = 0u32;
+        // SAFETY: plain Win32 queries on this process's own standard handles.
+        let ok = unsafe {
+            let handle = GetStdHandle(id);
+            handle != 0 && handle != -1 && GetHandleInformation(handle, &mut flags) != 0
+        };
+        if ok {
+            assert_eq!(flags & 1, 0, "std handle {id:#x} is still inheritable");
+        }
+    }
+}
