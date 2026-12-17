@@ -98,9 +98,36 @@ pub(super) fn go_message(e: &io::Error) -> String {
     }
 }
 
+// Static glibc must not dlopen the host's NSS modules: they may load a
+// second, incompatible libc. Use the built-in files and DNS backends (glibc
+// 2.33+) just as a CGO-disabled Go dialer would on a typical Linux host.
+#[cfg(all(target_os = "linux", target_env = "gnu", target_feature = "crt-static"))]
+fn configure_static_resolver() -> io::Result<()> {
+    unsafe extern "C" {
+        fn __nss_configure_lookup(
+            database: *const std::ffi::c_char,
+            services: *const std::ffi::c_char,
+        ) -> std::ffi::c_int;
+    }
+    static READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *READY.get_or_init(|| {
+        // SAFETY: both arguments are static NUL-terminated strings. Configure
+        // the process-wide database once, before any dialer begins lookup.
+        unsafe { __nss_configure_lookup(c"hosts".as_ptr(), c"files dns".as_ptr()) == 0 }
+    }) {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "dial tcp: cannot configure static resolver",
+        ))
+    }
+}
+
 /// Resolves and connects like Go's `net.Dialer`: addresses in order, the
 /// second address family racing the first after a short delay.
 pub(super) fn dial(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+    #[cfg(all(target_os = "linux", target_env = "gnu", target_feature = "crt-static"))]
+    configure_static_resolver()?;
     let host = host.split('%').next().unwrap_or(host);
     let addresses: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()

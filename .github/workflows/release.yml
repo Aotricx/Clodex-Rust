@@ -29,8 +29,8 @@ jobs:
           scripts/remote.sh cargo clippy --all-targets -- -D warnings
 
   # Each binary is built and smoke-tested on a runner that can link it
-  # natively. Linux binaries use musl so they are fully static, like the Go
-  # CGO_ENABLED=0 releases this port replaces.
+  # natively. Linux links glibc statically to retain its threaded allocator
+  # without requiring the build host's glibc on the destination.
   build:
     name: Build ${{ matrix.asset }}
     needs: test
@@ -38,12 +38,12 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { runner: macos-latest, target: x86_64-apple-darwin, asset: clodex-darwin-amd64, smoke: rosetta }
-          - { runner: macos-latest, target: aarch64-apple-darwin, asset: clodex-darwin-arm64, smoke: native }
-          - { runner: ubuntu-latest, target: x86_64-unknown-linux-musl, asset: clodex-linux-amd64, smoke: native }
-          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, asset: clodex-linux-arm64, smoke: native }
-          - { runner: windows-latest, target: x86_64-pc-windows-msvc, asset: clodex-windows-amd64.exe, smoke: native }
-          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, asset: clodex-windows-arm64.exe, smoke: native }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, asset: clodex-darwin-amd64 }
+          - { runner: macos-latest, target: aarch64-apple-darwin, asset: clodex-darwin-arm64 }
+          - { runner: ubuntu-latest, target: x86_64-unknown-linux-gnu, asset: clodex-linux-amd64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, asset: clodex-linux-arm64 }
+          - { runner: windows-latest, target: x86_64-pc-windows-msvc, asset: clodex-windows-amd64.exe }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, asset: clodex-windows-arm64.exe }
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Check out source
@@ -53,8 +53,12 @@ jobs:
       - name: Install Rust target
         shell: bash
         run: rustup target add "${{ matrix.target }}"
+      - name: Link the Linux runtime statically for tests and release
+        if: runner.os == 'Linux'
+        shell: bash
+        run: echo 'RUSTFLAGS=-C target-feature=+crt-static' >> "$GITHUB_ENV"
       - name: Test static Linux target
-        if: ${{ endsWith(matrix.target, '-musl') }}
+        if: runner.os == 'Linux'
         shell: bash
         run: cargo test --locked --target "${{ matrix.target }}"
       - name: Build binary and checksum
@@ -64,27 +68,36 @@ jobs:
         run: |
           set -euo pipefail
           suffix=''
-          [[ "${{ matrix.target }}" == *windows* ]] && suffix='.exe'
+          [[ "$RUNNER_OS" == Windows ]] && suffix='.exe'
           cargo build --release --locked --target "${{ matrix.target }}"
           mkdir -p dist
           asset="${{ matrix.asset }}"
           cp "target/${{ matrix.target }}/release/clodex${suffix}" "dist/${asset}"
-          (cd dist && sha256sum "$asset" > "${asset}.sha256" && sha256sum --check "${asset}.sha256")
+          cd dist
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            shasum -a 256 "$asset" > "${asset}.sha256"
+            shasum -a 256 --check "${asset}.sha256"
+          else
+            sha256sum "$asset" > "${asset}.sha256"
+            sha256sum --check "${asset}.sha256"
+          fi
       - name: Smoke-test binary
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${{ matrix.smoke }}" == rosetta ]] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
-            echo "Rosetta unavailable; skipping x86_64 smoke run"
-            file "dist/${{ matrix.asset }}" | grep -q x86_64
-            exit 0
-          fi
           version="$("dist/${{ matrix.asset }}" version)"
           echo "version: $version"
           [[ "$version" == "${{ github.ref_name }}" ]]
           "dist/${{ matrix.asset }}" --help > /dev/null
-          if [[ "${{ matrix.target }}" == *-musl ]]; then
-            file "dist/${{ matrix.asset }}" | grep -Eq 'static(-pie)? linked|statically linked'
+      - name: Verify static Linux binary
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          readelf -lW -d "dist/${{ matrix.asset }}" > elf.txt
+          if grep -E 'INTERP|NEEDED' elf.txt; then
+            echo "Linux release requires a dynamic loader or shared library" >&2
+            exit 1
           fi
       - name: Upload binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -112,7 +125,7 @@ jobs:
           set -euo pipefail
           cd dist
           sha256sum --check ./*.sha256
-          ls -1 | sort > ../actual-assets.txt
+          find . -mindepth 1 -maxdepth 1 -printf '%f\n' | sort > ../actual-assets.txt
           cd ..
           sort > expected-assets.txt <<'ASSETS'
           clodex-darwin-amd64
