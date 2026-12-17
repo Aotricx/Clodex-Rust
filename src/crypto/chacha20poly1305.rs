@@ -17,7 +17,7 @@ fn qr(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
 }
 
 /// One ChaCha20 block (RFC 8439 section 2.3).
-fn chacha20_block(key: &[u32; 8], counter: u32, nonce: &[u32; 3]) -> [u8; 64] {
+pub(super) fn chacha20_block(key: &[u32; 8], counter: u32, nonce: &[u32; 3]) -> [u8; 64] {
     let mut init = [0u32; 16];
     init[..4].copy_from_slice(&[0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]);
     init[4..12].copy_from_slice(key);
@@ -60,7 +60,7 @@ fn chacha20_xor(key: &[u32; 8], counter: u32, nonce: &[u32; 3], data: &mut [u8])
 }
 
 /// Poly1305 one-time authenticator (radix 2^44 limbs).
-struct Poly1305 {
+pub(super) struct Poly1305 {
     r: [u64; 3],
     s: [u64; 2],
     h: [u64; 3],
@@ -71,7 +71,7 @@ const M44: u64 = 0xfffffffffff;
 const M42: u64 = 0x3ffffffffff;
 
 impl Poly1305 {
-    fn new(key: &[u8; 32]) -> Self {
+    pub(super) fn new(key: &[u8; 32]) -> Self {
         let t0 = u64::from_le_bytes(key[0..8].try_into().unwrap());
         let t1 = u64::from_le_bytes(key[8..16].try_into().unwrap());
         let r0 = t0 & 0xffc0fffffff;
@@ -117,7 +117,7 @@ impl Poly1305 {
     }
 
     /// Absorbs `data` zero-padded to a multiple of 16 bytes (the RFC 8439 AEAD construction).
-    fn update_padded(&mut self, data: &[u8]) {
+    pub(super) fn update_padded(&mut self, data: &[u8]) {
         let (chunks, rem) = data.as_chunks::<16>();
         for c in chunks {
             self.block(c, 1 << 40);
@@ -146,7 +146,7 @@ impl Poly1305 {
         p.finish()
     }
 
-    fn finish(self) -> [u8; 16] {
+    pub(super) fn finish(self) -> [u8; 16] {
         let [mut h0, mut h1, mut h2] = self.h;
         let mut c = h1 >> 44;
         h1 &= M44;

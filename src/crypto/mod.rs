@@ -6,6 +6,8 @@ mod aes;
 mod bigint;
 mod chacha20poly1305;
 mod ct;
+#[cfg(test)]
+pub(crate) mod dudect;
 mod ec;
 mod gcm;
 mod hash;

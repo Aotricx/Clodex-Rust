@@ -26,7 +26,7 @@ fn bmul64(x: u64, y: u64) -> u64 {
 }
 
 #[derive(Clone)]
-struct Ghash {
+pub(super) struct Ghash {
     h0: u64,
     h1: u64,
     h2: u64,
@@ -38,7 +38,7 @@ struct Ghash {
 }
 
 impl Ghash {
-    fn new(h: &[u8; 16]) -> Self {
+    pub(super) fn new(h: &[u8; 16]) -> Self {
         let h1 = u64::from_be_bytes(h[..8].try_into().unwrap());
         let h0 = u64::from_be_bytes(h[8..].try_into().unwrap());
         let (h0r, h1r) = (h0.reverse_bits(), h1.reverse_bits());
@@ -94,7 +94,7 @@ impl Ghash {
     }
 
     /// Absorbs `data`, zero-padding the final partial block.
-    fn update_padded(&mut self, data: &[u8]) {
+    pub(super) fn update_padded(&mut self, data: &[u8]) {
         let (chunks, rem) = data.as_chunks::<16>();
         for c in chunks {
             self.block(c);
@@ -106,7 +106,7 @@ impl Ghash {
         }
     }
 
-    fn finish(&self) -> [u8; 16] {
+    pub(super) fn finish(&self) -> [u8; 16] {
         let mut out = [0u8; 16];
         out[..8].copy_from_slice(&self.y1.to_be_bytes());
         out[8..].copy_from_slice(&self.y0.to_be_bytes());
