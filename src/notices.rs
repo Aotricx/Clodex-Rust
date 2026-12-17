@@ -40,7 +40,7 @@ mod tests {
             "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915",
             "OpenAI tiktoken o200k_base rank data",
             "BearSSL",
-            "Thomas Pornin",
+            "Copyright (c) 2016 Thomas Pornin",
             "poly1305-donna",
             "Wycheproof",
         ];
@@ -51,8 +51,8 @@ mod tests {
         }
 
         for (marker, want) in [
-            ("Permission is hereby granted, free of charge", 3),
-            ("THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY", 3),
+            ("Permission is hereby granted, free of charge", 4),
+            ("THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY", 4),
         ] {
             let got = embedded.matches(marker).count();
             if got != want {
@@ -81,6 +81,10 @@ mod tests {
             }
         }
         for (heading, want) in [
+            (
+                "### BearSSL license text",
+                "6e191a41695072bf0a9f230aa67c233055b9f1d35321be8297804223b33fb7bf",
+            ),
             (
                 "### raine/claude-code-proxy license text",
                 "dfc0be306ac621b63914bf0f4854538a2e0a8d09ad24f20e7edd9a80ece241b2",
