@@ -683,6 +683,15 @@ fn malformed_requests_get_go_replies() {
             "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
             bad.clone(),
         ),
+        // Go validates Content-Length even when chunked framing then discards it.
+        (
+            "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\nContent-Length: x\r\n\r\n0\r\n\r\n",
+            bad.clone(),
+        ),
+        (
+            "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n0\r\n\r\n",
+            bad.clone(),
+        ),
         (
             "GET / HTTP/1.1\r\n\r\n",
             same("400 Bad Request: missing required Host header"),
@@ -990,6 +999,10 @@ fn malformed_responses() {
         (
             b"HTTP/1.1 200 OK\r\nno colon\r\n\r\n",
             "malformed MIME header line: no colon",
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: x\r\n\r\n0\r\n\r\n",
+            "net/http: HTTP/1.x transport connection broken: bad Content-Length \"x\"",
         ),
     ] {
         assert_eq!(client().get(&canned(response)).unwrap_err().message(), want);

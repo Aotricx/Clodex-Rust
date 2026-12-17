@@ -116,21 +116,26 @@ pub(crate) fn read_headers(
 /// The declared body length from the Content-Length values: duplicates must
 /// agree. `Ok(None)` when absent.
 pub(crate) fn content_length(headers: &Headers) -> Result<Option<u64>, String> {
+    // textproto.TrimString: ASCII whitespace only.
+    let trim = |v: &str| v.trim_matches([' ', '\t', '\r', '\n']).to_string();
     let values = headers.values("Content-Length");
-    let Some(first) = values.first().map(|v| v.trim()) else {
+    let Some(first) = values.first().map(|v| trim(v)) else {
         return Ok(None);
     };
-    if let Some(other) = values.iter().find(|v| v.trim() != first) {
+    if values.iter().any(|v| trim(v) != first) {
+        let quoted: Vec<String> = values.iter().map(|v| go_quote(v)).collect();
         return Err(format!(
-            "http: message cannot contain multiple Content-Length headers; got {} and {}",
-            go_quote(first),
-            go_quote(other)
+            "http: message cannot contain multiple Content-Length headers; got [{}]",
+            quoted.join(" ")
         ));
     }
-    let digits = !first.is_empty() && first.bytes().all(|b| b.is_ascii_digit());
+    if first.is_empty() {
+        return Err(format!("invalid empty Content-Length {}", go_quote(&first)));
+    }
+    let digits = first.bytes().all(|b| b.is_ascii_digit());
     match first.parse::<u64>() {
         Ok(n) if digits && i64::try_from(n).is_ok() => Ok(Some(n)),
-        _ => Err(format!("bad Content-Length {}", go_quote(first))),
+        _ => Err(format!("bad Content-Length {}", go_quote(&first))),
     }
 }
 
@@ -424,6 +429,22 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
+        // Go's messages, and textproto.TrimString (ASCII) rather than Unicode trimming.
+        assert_eq!(
+            parse(&["1", "2", "1"]),
+            Err(
+                "http: message cannot contain multiple Content-Length headers; got [\"1\" \"2\" \"1\"]"
+                    .into()
+            )
+        );
+        assert_eq!(
+            parse(&[""]),
+            Err("invalid empty Content-Length \"\"".into())
+        );
+        assert_eq!(
+            parse(&["5\u{a0}"]),
+            Err("bad Content-Length \"5\\u00a0\"".into())
+        );
     }
 
     #[test]

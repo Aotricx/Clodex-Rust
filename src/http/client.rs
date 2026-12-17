@@ -1163,14 +1163,18 @@ impl TransportInner {
         };
         let chunked = chunked && response.http11;
         headers.del("Transfer-Encoding");
-        if chunked {
-            headers.del("Content-Length");
-        }
+        // Go's fixLength validates Content-Length before chunked framing discards it.
         let declared = content_length(&headers).map_err(|e| {
             transport(format!(
                 "net/http: HTTP/1.x transport connection broken: {e}"
             ))
         })?;
+        let declared = if chunked {
+            headers.del("Content-Length");
+            None
+        } else {
+            declared
+        };
         let mut keep_alive = exchange.keep_alive;
         let framer = if exchange.head || !body_allowed_for_status(status) {
             keep_alive &= status != status::SWITCHING_PROTOCOLS;

@@ -1308,12 +1308,13 @@ fn read_request(reader: &mut dyn BufRead, max_header: usize) -> Result<ParsedReq
         [encoding] if encoding.eq_ignore_ascii_case("chunked") => true,
         _ => return Err(Reject::UnsupportedEncoding),
     };
+    // Go's fixLength validates Content-Length before chunked framing discards it.
+    let declared = content_length(&headers).map_err(|_| Reject::Malformed)?;
     let (framer, length) = if chunked {
         headers.del("Content-Length");
         (Framer::chunked(), -1)
     } else {
-        let n = content_length(&headers).map_err(|_| Reject::Malformed)?;
-        let n = n.unwrap_or(0);
+        let n = declared.unwrap_or(0);
         (Framer::length(n), n as i64)
     };
     if major != 1 {
