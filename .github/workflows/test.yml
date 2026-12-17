@@ -22,7 +22,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust targets
-        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-msvc aarch64-pc-windows-msvc
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -32,7 +32,7 @@ jobs:
       - name: Cross-check release targets
         run: |
           set -euo pipefail
-          for target in x86_64-apple-darwin aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm; do
+          for target in x86_64-apple-darwin aarch64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
             scripts/remote.sh cargo check --release --locked --target "$target"
           done
 

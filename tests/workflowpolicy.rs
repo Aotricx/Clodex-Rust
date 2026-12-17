@@ -53,10 +53,10 @@ fn workflows_cover_quality_and_release_assets() {
         "cargo clippy",
         "x86_64-apple-darwin",
         "aarch64-apple-darwin",
-        "x86_64-unknown-linux-gnu",
-        "aarch64-unknown-linux-gnu",
-        "x86_64-pc-windows-gnu",
-        "aarch64-pc-windows-gnullvm",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc",
         "macos-latest",
         "windows-latest",
         "ubuntu-24.04-arm",
@@ -76,14 +76,20 @@ fn workflows_cover_quality_and_release_assets() {
         assert!(release.contains(required), "release.yml missing {required}");
     }
     for required in [
-        "darwin amd64",
-        "darwin arm64",
-        "linux amd64",
-        "linux arm64",
-        "windows amd64",
-        "windows arm64",
-        "clodex-${goos}-${goarch}${suffix}",
+        "clodex-darwin-amd64",
+        "clodex-darwin-arm64",
+        "clodex-linux-amd64",
+        "clodex-linux-arm64",
+        "clodex-windows-amd64.exe",
+        "clodex-windows-arm64.exe",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc",
         "sha256sum \"$asset\"",
+        "diff -u expected-assets.txt actual-assets.txt",
     ] {
         assert!(release.contains(required), "release.yml missing {required}");
     }
