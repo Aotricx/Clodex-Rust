@@ -985,3 +985,44 @@ fn large_extension_block_rejects_late_duplicate() {
     block.extend_from_within(0..4);
     assert!(super::handshake::parse_extensions(&block).is_none());
 }
+
+#[test]
+fn retry_must_end_its_record() {
+    let ext = [0, 43, 0, 2, 3, 4, 0, 44, 0, 3, 0, 1, 42];
+    let mut rec = server_hello_record(&[], super::handshake::HRR_RANDOM, 0x1301, &ext);
+    rec[4] += 1;
+    rec.push(2);
+    assert_eq!(
+        protocol_alert(handshake_with(rec)).0,
+        Alert::UNEXPECTED_MESSAGE
+    );
+}
+
+#[test]
+fn reject_unsolicited_certificate_extensions_and_invalid_requests() {
+    let (sh, flight) = simple_records();
+    for request in [
+        vec![0, 0, 0],
+        vec![1, 5, 0, 8, 0, 13, 0, 4, 0, 2, 4, 3],
+        vec![0, 0, 7, 0, 13, 0, 3, 0, 1, 4],
+    ] {
+        let changed = rewrite_flight(&flight, |pt| {
+            pt.splice(40..40, super::handshake::message(13, &request));
+        });
+        assert_eq!(
+            protocol_alert(handshake_with([sh.clone(), changed].concat())).0,
+            Alert::DECODE_ERROR
+        );
+    }
+    let changed = rewrite_flight(&flight, |pt| {
+        // RFC 8448's 445-byte Certificate has one entry with no extensions.
+        pt[43] += 4;
+        pt[47] += 4;
+        pt[484] = 4;
+        pt.splice(485..485, [0, 16, 0, 0]);
+    });
+    assert_eq!(
+        protocol_alert(handshake_with([sh, changed].concat())).0,
+        Alert::DECODE_ERROR
+    );
+}

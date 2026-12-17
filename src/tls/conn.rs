@@ -498,7 +498,7 @@ impl<S: Read + Write> TlsStream<S> {
         Ok(m)
     }
 
-    /// Key changes must happen on a record boundary.
+    /// Key changes and retry flights must end on a record boundary.
     fn check_key_change_boundary(&mut self) -> Result<(), Error> {
         if self.hs_buf.is_empty() {
             Ok(())
@@ -603,6 +603,7 @@ impl<S: Read + Write> TlsStream<S> {
             }
             let hash = suite.hash();
             if sh.is_hrr() {
+                self.check_key_change_boundary()?;
                 if hrr_suite.is_some() {
                     return Err(self.fatal(
                         Alert::UNEXPECTED_MESSAGE,
@@ -736,20 +737,30 @@ impl<S: Read + Write> TlsStream<S> {
         transcript.extend_from_slice(&ee);
 
         // Optional CertificateRequest, then Certificate.
-        let mut cert_request_context: Option<Vec<u8>> = None;
+        let mut requested_certificate = false;
         let mut msg = self.read_handshake_msg()?;
         if msg[0] == hs::HT_CERTIFICATE_REQUEST {
             let mut r = Reader::new(&msg[4..]);
             let ok = match (r.vec8(), r.vec16()) {
-                (Some(ctx), Some(exts)) if r.is_empty() => {
-                    cert_request_context = Some(ctx.to_vec());
-                    hs::parse_extensions(exts).is_some()
+                (Some([]), Some(exts)) if r.is_empty() => {
+                    hs::parse_extensions(exts).is_some_and(|list| {
+                        list.iter().any(|(t, body)| {
+                            if *t != hs::EXT_SIGNATURE_ALGORITHMS {
+                                return false;
+                            }
+                            let mut algs = Reader::new(body);
+                            algs.vec16()
+                                .is_some_and(|v| !v.is_empty() && v.len().is_multiple_of(2))
+                                && algs.is_empty()
+                        })
+                    })
                 }
                 _ => false,
             };
             if !ok {
                 return Err(self.fatal(Alert::DECODE_ERROR, "malformed CertificateRequest"));
             }
+            requested_certificate = true;
             transcript.extend_from_slice(&msg);
             msg = self.read_handshake_msg()?;
         }
@@ -833,10 +844,10 @@ impl<S: Read + Write> TlsStream<S> {
 
         // Client flight.
         let mut flight = Vec::new();
-        if let Some(ctx) = cert_request_context {
+        if requested_certificate {
             // No client certificate: an empty Certificate message.
             let mut body = Vec::new();
-            super::codec::put_vec8(&mut body, &ctx);
+            super::codec::put_vec8(&mut body, &[]);
             super::codec::put_vec24(&mut body, &[]);
             let m = hs::message(hs::HT_CERTIFICATE, &body);
             transcript.extend_from_slice(&m);
@@ -1032,7 +1043,7 @@ impl<S: Read + Write> TlsStream<S> {
     }
 }
 
-/// Parses a Certificate message body into DER certificates (entry extensions are ignored).
+/// We offer no CertificateEntry extensions (neither OCSP nor SCT).
 fn parse_certificate_msg(body: &[u8]) -> Option<Vec<Vec<u8>>> {
     let mut r = Reader::new(body);
     let ctx = r.vec8()?;
@@ -1044,8 +1055,7 @@ fn parse_certificate_msg(body: &[u8]) -> Option<Vec<Vec<u8>>> {
     let mut out = Vec::new();
     while !l.is_empty() {
         let cert = l.vec24()?;
-        l.vec16()?;
-        if cert.is_empty() {
+        if !l.vec16()?.is_empty() || cert.is_empty() {
             return None;
         }
         out.push(cert.to_vec());
