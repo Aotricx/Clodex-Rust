@@ -29,7 +29,7 @@ mod tests {
 
         let mut failures = Vec::new();
         let required = [
-            "used by the Go package for `clodex licenses` output.",
+            "returned",
             "raine/claude-code-proxy",
             "0b79fbc231a8c5a45f035c56e9f7ed89ab5d64c4",
             "Copyright © 2026 Raine Virta",
@@ -38,15 +38,11 @@ mod tests {
             "5d1fbf26c43abc65a203928b2e31561cb039e06d",
             "Copyright 2025 OpenAI",
             "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915",
-            "github.com/tiktoken-go/tokenizer",
-            "v0.8.1",
-            "ca39f5c7bff9edfc9d70012c5dfdf23b44f7971e",
-            "github.com/dlclark/regexp2/v2",
-            "v2.5.1",
-            "0ec61737c1e8483bb16083a916fa9a3bd21f91bb",
-            "golang.org/x/image",
-            "v0.46.0",
-            "b06f1de3f4900ff828b8f114c37eb9ea10dfed90",
+            "OpenAI tiktoken o200k_base rank data",
+            "BearSSL",
+            "Thomas Pornin",
+            "poly1305-donna",
+            "Wycheproof",
         ];
         for marker in required {
             if !embedded.contains(marker) {
@@ -100,10 +96,6 @@ mod tests {
             (
                 "### regexp2 license text",
                 "9be5d04bb4d706914d5bf943710da4afeb42048f7c529902fb57c82762a991a9",
-            ),
-            (
-                "### golang.org/x/image license text",
-                "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad",
             ),
         ] {
             let license = fenced_license(embedded, heading);

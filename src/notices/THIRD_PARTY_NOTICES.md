@@ -3,8 +3,8 @@
 Clodex contains or materially adapts the projects listed below. Clodex's root
 MIT `LICENSE` remains unchanged; these notices preserve the applicable
 third-party attributions and license terms. This root file is canonical.
-`internal/notices/THIRD_PARTY_NOTICES.md` is a byte-identical embedded copy
-used by the Go package for `clodex licenses` output.
+`src/notices/THIRD_PARTY_NOTICES.md` is a byte-identical embedded copy returned
+by the Rust library for `clodex licenses` output.
 
 ## raine/claude-code-proxy
 
@@ -263,7 +263,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-## github.com/tiktoken-go/tokenizer
+## OpenAI tiktoken o200k_base rank data
+
+- Source: OpenAI tiktoken `o200k_base` encoding.
+- Material use: rank table embedded in `src/tokenizer/o200k.rs`.
+- License: MIT; the license text is included below.
+
+### tiktoken-go license text
 
 - Module: `github.com/tiktoken-go/tokenizer`
 - Version: `v0.8.1`
@@ -299,13 +305,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## github.com/dlclark/regexp2/v2
+## regexp2-compatible tokenizer behavior
 
-- Module: `github.com/dlclark/regexp2/v2`
-- Version: `v2.5.1`
-- Pinned commit: `0ec61737c1e8483bb16083a916fa9a3bd21f91bb`
-- Material use: transitive pure-Go regular-expression engine used by
-  tiktoken-go's o200k pre-tokenization.
+- Material use: the Rust pre-tokenizer reproduces the relevant matching behavior;
+  no regexp2 code or tables are included.
 - License: MIT
 - License source SHA-256: `9be5d04bb4d706914d5bf943710da4afeb42048f7c529902fb57c82762a991a9`
 
@@ -335,45 +338,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## golang.org/x/image
+## Cryptographic implementation design references
 
-- Module: `golang.org/x/image`
-- Version: `v0.46.0`
-- Pinned commit: `b06f1de3f4900ff828b8f114c37eb9ea10dfed90`
-- Material use: direct compiled dependency used for offline WebP image
-  decoding in token counting.
-- License: BSD-3-Clause
-- License source SHA-256: `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad`
-- Attribution: Copyright 2009 The Go Authors.
+- BearSSL (MIT; Thomas Pornin): bitsliced AES and constant-time GHASH design
+  references in `src/crypto/aes.rs` and `src/crypto/gcm.rs`; no BearSSL code is
+  included.
+- poly1305-donna (public domain/MIT): design reference for the Poly1305
+  implementation in `src/crypto/chacha20poly1305.rs`; no source code is included.
 
-### golang.org/x/image license text
+## Test data
 
-```text
-Copyright 2009 The Go Authors.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-   * Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-   * Redistributions in binary form must reproduce the above
-copyright notice, this list of conditions and the following disclaimer
-in the documentation and/or other materials provided with the
-distribution.
-   * Neither the name of Google LLC nor the names of its
-contributors may be used to endorse or promote products derived from
-this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-```
+Wycheproof cryptographic test vectors under `testdata/crypto` are test data only
+and are distributed under Apache-2.0.
