@@ -7,7 +7,6 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpStream};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
@@ -423,7 +422,7 @@ fn basic_auth(user: &Userinfo) -> String {
 pub trait Connector: Send + Sync {
     /// Opens a TCP connection to `host:port` within `timeout` (zero: none).
     fn connect(&self, host: &str, port: u16, timeout: Duration) -> io::Result<Box<dyn Stream>> {
-        net::dial(host, port, timeout).map(|stream| Box::new(stream) as Box<dyn Stream>)
+        net::dial(host, port, timeout)
     }
 
     /// Performs a client TLS handshake over `stream` (a TCP connection or a
@@ -581,10 +580,10 @@ impl CancelGuard {
         guard
     }
 
-    fn shutdown(cancel: &Cancel, socket: &TcpStream) -> Option<CancelGuard> {
-        let socket = socket.try_clone().ok()?;
+    fn shutdown(cancel: &Cancel, stream: &dyn Stream) -> Option<CancelGuard> {
+        let socket = stream.interrupt_handle().ok()?;
         Some(CancelGuard::new(cancel, move || {
-            let _ = socket.shutdown(Shutdown::Both);
+            net::interrupt(&socket);
         }))
     }
 }
@@ -711,9 +710,10 @@ impl Transport {
                 None => self.connect(&route, &limits)?,
             };
             conn.reader.get_mut().deadline = limits.deadline();
-            let guard = limits.cancel.as_ref().and_then(|cancel| {
-                CancelGuard::shutdown(cancel, conn.reader.get_ref().stream.socket())
-            });
+            let guard = limits
+                .cancel
+                .as_ref()
+                .and_then(|cancel| CancelGuard::shutdown(cancel, &*conn.reader.get_ref().stream));
             match inner.round_trip(&mut conn, &head, &mut request.body, &limits) {
                 Ok((response, keep_alive)) => {
                     let keep_alive = keep_alive

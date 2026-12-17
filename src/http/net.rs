@@ -2,9 +2,13 @@
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+mod windows;
 
 use super::client::Connector;
 use super::url::Userinfo;
@@ -17,6 +21,12 @@ const FALLBACK_DELAY: Duration = Duration::from_millis(300);
 /// socket is used for timeouts, shutdown and liveness checks.
 pub trait Stream: Read + Write + Send {
     fn socket(&self) -> &TcpStream;
+
+    /// A handle for aborting a pending operation. On Windows CancelIoEx
+    /// must target the original handle, even through nested TLS streams.
+    fn interrupt_handle(&self) -> io::Result<Arc<TcpStream>> {
+        self.socket().try_clone().map(Arc::new)
+    }
 }
 
 impl Stream for TcpStream {
@@ -28,6 +38,54 @@ impl Stream for TcpStream {
 impl Stream for Box<dyn Stream> {
     fn socket(&self) -> &TcpStream {
         (**self).socket()
+    }
+    fn interrupt_handle(&self) -> io::Result<Arc<TcpStream>> {
+        (**self).interrupt_handle()
+    }
+}
+
+struct SharedTcp(Arc<TcpStream>);
+
+impl Read for SharedTcp {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+impl Write for SharedTcp {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
+impl Stream for SharedTcp {
+    fn socket(&self) -> &TcpStream {
+        &self.0
+    }
+    fn interrupt_handle(&self) -> io::Result<Arc<TcpStream>> {
+        Ok(self.0.clone())
+    }
+}
+
+pub(super) fn interrupt(socket: &TcpStream) {
+    // Prevent new reads/writes first. Winsock shutdown alone leaves
+    // already submitted receives pending. TcpStream retains sole ownership
+    // of closesocket until the last in-flight operation releases its Arc.
+    let _ = socket.shutdown(Shutdown::Both);
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CancelIoEx(handle: usize, overlapped: *mut std::ffi::c_void) -> i32;
+        }
+        // SAFETY: socket stays open, null requests all pending operations.
+        unsafe {
+            CancelIoEx(socket.as_raw_socket() as usize, std::ptr::null_mut());
+        }
     }
 }
 
@@ -59,6 +117,9 @@ impl Connector for DefaultConnector {
 impl<S: Stream> Stream for crate::tls::TlsStream<S> {
     fn socket(&self) -> &TcpStream {
         self.get_ref().socket()
+    }
+    fn interrupt_handle(&self) -> io::Result<Arc<TcpStream>> {
+        self.get_ref().interrupt_handle()
     }
 }
 
@@ -125,7 +186,7 @@ fn configure_static_resolver() -> io::Result<()> {
 
 /// Resolves and connects like Go's `net.Dialer`: addresses in order, the
 /// second address family racing the first after a short delay.
-pub(super) fn dial(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+pub(super) fn dial(host: &str, port: u16, timeout: Duration) -> io::Result<Box<dyn Stream>> {
     #[cfg(all(target_os = "linux", target_env = "gnu", target_feature = "crt-static"))]
     configure_static_resolver()?;
     let host = host.split('%').next().unwrap_or(host);
@@ -151,7 +212,7 @@ pub(super) fn dial(host: &str, port: u16, timeout: Duration) -> io::Result<TcpSt
     }?;
     let _ = stream.set_nodelay(true);
     enable_keepalive(&stream);
-    Ok(stream)
+    Ok(Box::new(SharedTcp(Arc::new(stream))))
 }
 
 fn race(
@@ -202,11 +263,22 @@ fn race(
         .unwrap_or_else(|| io::Error::other("dial tcp: connection attempt failed")))
 }
 
+fn connect_tcp(address: &SocketAddr, timeout: Option<Duration>) -> io::Result<TcpStream> {
+    #[cfg(windows)]
+    if address.ip().is_loopback() {
+        return windows::loopback(address, timeout);
+    }
+    match timeout {
+        Some(limit) => TcpStream::connect_timeout(address, limit),
+        None => TcpStream::connect(address),
+    }
+}
+
 fn dial_each(addresses: &[SocketAddr], deadline: Option<Instant>) -> io::Result<TcpStream> {
     let mut first_error = None;
     for (i, address) in addresses.iter().enumerate() {
         let result = match deadline {
-            None => TcpStream::connect(address),
+            None => connect_tcp(address, None),
             Some(deadline) => {
                 let left = deadline.saturating_duration_since(Instant::now());
                 // Share the time between the remaining addresses, at least
@@ -216,7 +288,7 @@ fn dial_each(addresses: &[SocketAddr], deadline: Option<Instant>) -> io::Result<
                 if share.is_zero() {
                     Err(io::ErrorKind::TimedOut.into())
                 } else {
-                    TcpStream::connect_timeout(address, share)
+                    connect_tcp(address, Some(share))
                 }
             }
         };
@@ -254,7 +326,7 @@ pub(super) fn with_watchdog(
     limit: Duration,
     handshake: impl FnOnce(Box<dyn Stream>) -> io::Result<Box<dyn Stream>>,
 ) -> (io::Result<Box<dyn Stream>>, bool) {
-    let socket = match stream.socket().try_clone() {
+    let socket = match stream.interrupt_handle() {
         Ok(socket) if !limit.is_zero() => socket,
         Ok(_) => return (handshake(stream), false),
         Err(e) => return (Err(e), false),
@@ -266,7 +338,7 @@ pub(super) fn with_watchdog(
         .spawn(move || {
             let fired = expired.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
             if fired {
-                let _ = socket.shutdown(Shutdown::Both);
+                interrupt(&socket);
             }
             fired
         });

@@ -208,6 +208,10 @@ impl Server {
             let stream = Arc::new(stream);
             let id = {
                 let mut registry = lock(&self.inner.registry);
+                // Close may have raced with accept before registration.
+                if registry.closing {
+                    return Ok(());
+                }
                 registry.next_id += 1;
                 let id = registry.next_id;
                 let entry = ConnEntry {
@@ -250,7 +254,7 @@ impl Server {
                 let stale =
                     entry.state == ConnState::New && entry.since.elapsed() > Duration::from_secs(5);
                 if entry.state == ConnState::Idle || stale {
-                    let _ = entry.stream.shutdown(Shutdown::Both);
+                    super::net::interrupt(&entry.stream);
                 }
             }
             if registry.conns.is_empty() && registry.listeners.is_empty() {
@@ -270,7 +274,7 @@ impl Server {
         self.begin_close();
         self.wake_listeners();
         for entry in lock(&self.inner.registry).conns.values() {
-            let _ = entry.stream.shutdown(Shutdown::Both);
+            super::net::interrupt(&entry.stream);
         }
     }
 
@@ -327,7 +331,7 @@ struct ConnGuard {
 
 impl Drop for ConnGuard {
     fn drop(&mut self) {
-        let _ = self.stream.shutdown(Shutdown::Both);
+        super::net::interrupt(&self.stream);
         lock(&self.inner.registry).conns.remove(&self.id);
         self.inner.changed.notify_all();
     }
