@@ -797,4 +797,41 @@ mod tests {
         reader.read_to_end(&mut rest).unwrap();
         assert_eq!(rest, b"data: two\n\n");
     }
+
+    /// Reads at most 1 MiB of output, then checks that an error stays sticky.
+    fn drain(reader: &mut dyn Read) {
+        let (mut buf, mut total) = ([0; 4096], 0);
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => return,
+                Ok(n) if total + n < 1 << 20 => total += n,
+                Ok(_) => return,
+                Err(_) => {
+                    assert!(reader.read(&mut buf).is_err());
+                    return;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fuzz_inflate_and_gzip() {
+        let raw = [
+            hex_decode(DYNAMIC).unwrap(),
+            hex_decode("cb48cdc9c957c8402701").unwrap(),
+        ];
+        for seed in &raw {
+            crate::tls::exercise_decoder(seed, 1024, |input| {
+                drain(&mut InflateReader::new(input));
+                drain(&mut InflateReader::new(Trickle(input, 1)));
+            });
+        }
+        for seed in [MULTI, FLAGS, SYNC_ONE].map(|h| hex_decode(h).unwrap()) {
+            crate::tls::exercise_decoder(&seed, 1024, |input| {
+                drain(&mut GzipReader::new(input));
+                drain(&mut GzipReader::new(Trickle(input, 3)));
+            });
+        }
+        crate::tls::exercise_decoder(MIXED, 16, |input| drain(&mut GzipReader::new(input)));
+    }
 }

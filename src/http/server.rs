@@ -1353,3 +1353,26 @@ fn read_request(reader: &mut dyn BufRead, max_header: usize) -> Result<ParsedReq
         framer,
     })
 }
+
+#[cfg(test)]
+mod fuzz_tests {
+    use super::*;
+
+    #[test]
+    fn fuzz_request_heads_and_bodies() {
+        let seeds: [&[u8]; 3] = [
+            b"POST /v1/messages?beta=true HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nTransfer-Encoding: chunked\r\nX: a\r\n b\r\n\r\n3;ext=1\r\nabc\r\n0\r\nTrailer: t\r\n\r\n",
+            b"PUT http://h/x HTTP/1.0\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello",
+            b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n",
+        ];
+        for seed in seeds {
+            crate::tls::exercise_decoder(seed, 2048, |input| {
+                let mut reader = BufReader::with_capacity(7, input);
+                if let Ok(mut parsed) = read_request(&mut reader, 256) {
+                    let mut buf = [0; 16];
+                    while let Ok(1..) = parsed.framer.read(&mut reader, &mut buf) {}
+                }
+            });
+        }
+    }
+}

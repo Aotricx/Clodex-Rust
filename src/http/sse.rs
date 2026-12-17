@@ -86,4 +86,16 @@ mod tests {
         assert_eq!(lines, ["data: one", "", "tail"]);
         assert!(read_line(&mut &b"too long\n"[..], &mut line, 4).is_err());
     }
+
+    #[test]
+    fn fuzz_line_reader() {
+        let seed = b"event: a\r\ndata: b\n\r\n: c\rdata: d";
+        crate::tls::exercise_decoder(seed, 2048, |input| {
+            let mut reader = BufReader::with_capacity(5, input);
+            let mut line = Vec::new();
+            while let Ok(true) = read_line(&mut reader, &mut line, 16) {
+                assert!(line.len() <= 16);
+            }
+        });
+    }
 }
