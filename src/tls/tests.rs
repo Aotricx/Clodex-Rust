@@ -1118,3 +1118,25 @@ fn bound_consecutive_ignored_records() {
     assert!(stream.read(&mut out).is_err());
     assert!(stream.write_all(b"closed").is_err());
 }
+
+#[test]
+fn reject_all_zero_secret_wycheproof_shares_at_tls_boundary() {
+    let mut count = 0;
+    for line in include_str!("../../testdata/crypto/x25519_test.txt").lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if fields.len() != 5 || fields[4] != "0".repeat(64) {
+            continue;
+        }
+        let mut ext = vec![0, 43, 0, 2, 3, 4, 0, 51, 0, 36, 0, 29, 0, 32];
+        ext.extend(crate::encoding::hex_decode(fields[3]).unwrap());
+        let rec = server_hello_record(&[], [3; 32], 0x1301, &ext);
+        assert_eq!(
+            protocol_alert(handshake_with(rec)).0,
+            Alert::ILLEGAL_PARAMETER,
+            "case {}",
+            fields[1]
+        );
+        count += 1;
+    }
+    assert_eq!(count, 31);
+}
