@@ -1,6 +1,8 @@
 //! Little-endian 64-bit-limb arithmetic shared by the NIST curves (fixed sizes) and RSA
 //! (variable sizes).
 
+use super::ct::value_barrier;
+
 /// Returns `(low, high)` of `a + b * c + carry`, which always fits in 128 bits.
 #[inline(always)]
 fn mac(a: u64, b: u64, c: u64, carry: u64) -> (u64, u64) {
@@ -21,9 +23,11 @@ pub(super) fn sub_assign(a: &mut [u64], b: &[u64]) -> u64 {
     borrow
 }
 
-/// `a += b & mask`; returns the carry (0 or 1).
+/// `a += b & mask`; returns the carry (0 or 1). `mask` is 0 or all ones and is usually secret,
+/// so it goes through a value barrier to keep the add branch-free.
 #[inline(always)]
 pub(super) fn add_masked(a: &mut [u64], b: &[u64], mask: u64) -> u64 {
+    let mask = value_barrier(mask);
     let mut carry = 0;
     for (x, y) in a.iter_mut().zip(b) {
         let (s, c1) = x.overflowing_add(*y & mask);

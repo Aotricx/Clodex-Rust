@@ -1,5 +1,6 @@
 //! Hash algorithm selector, HMAC (RFC 2104) and HKDF (RFC 5869).
 
+use super::ct::DitGuard;
 use super::{Sha1, Sha256, Sha384, Sha512};
 
 /// Hash functions usable with HMAC/HKDF and signature verification.
@@ -92,6 +93,7 @@ pub fn hmac(alg: HashAlg, key: &[u8], data: &[u8]) -> Vec<u8> {
 
 /// HMAC over the concatenation of `parts`.
 pub(crate) fn hmac_parts(alg: HashAlg, key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+    let _dit = DitGuard::new();
     let bl = alg.block_len();
     let mut k = vec![0u8; bl];
     if key.len() > bl {

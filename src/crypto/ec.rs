@@ -10,7 +10,7 @@ use super::bigint::{
     add_masked, less_than, limbs_from_be, limbs_to_be, mont_mul, mont_n0, mont_r2, reduce_once,
     sub_assign,
 };
-use super::ct::wipe;
+use super::ct::{DitGuard, value_barrier, wipe};
 use std::sync::OnceLock;
 
 /// Supported ECDSA curves.
@@ -198,7 +198,8 @@ impl<const N: usize> CurveParams<N> {
 
     /// Affine coordinates out of Montgomery form; `None` for the point at infinity.
     fn affine(&self, pt: &Point<N>) -> Option<([u64; N], [u64; N])> {
-        if pt.z == [0; N] {
+        // OR all limbs instead of `==` (an early-exit `bcmp` on the secret-derived Z).
+        if value_barrier(pt.z.iter().fold(0, |acc, l| acc | l)) == 0 {
             return None;
         }
         let zi = self.p.invert(&pt.z);
@@ -227,12 +228,29 @@ impl<const N: usize> CurveParams<N> {
     }
 
     /// Constant-time scalar multiplication: double-and-add-always with a masked select.
+    ///
+    /// The scalar is first replaced by `k + n` or `k + 2n`, whichever has bit `64 N` set (one of
+    /// them does, because `k < 2^(64 N) < 2n` for these full-width orders). That value is
+    /// congruent to `k` but always exactly `64 N + 1` bits long, so the ladder starts at `pt`
+    /// instead of the point at infinity and the leading zero bits of `k` cannot show in the
+    /// timing (the dudect harness measured exactly that leak on Apple silicon without DIT).
     fn mul_ct(&self, k: &[u64; N], pt: &Point<N>) -> Point<N> {
-        let mut acc = self.infinity();
+        let n = &self.n.m;
+        let mut k1 = *k;
+        let carry = add_masked(&mut k1, n, u64::MAX); // k + n
+        let mut k2 = k1;
+        add_masked(&mut k2, n, u64::MAX); // k + 2n, which carries whenever k + n did not
+        let use_k1 = value_barrier(0u64.wrapping_sub(carry));
+        let mut kf: [u64; N] = std::array::from_fn(|i| (k1[i] & use_k1) | (k2[i] & !use_k1));
+        wipe(&mut k1);
+        wipe(&mut k2);
+        // Bit 64 N of the padded scalar is set: start from `pt` and walk the bits below it.
+        let mut acc = *pt;
+        let k = &kf;
         for i in (0..64 * N).rev() {
             acc = self.add(&acc, &acc);
             let sum = self.add(&acc, pt);
-            let mask = std::hint::black_box(0u64.wrapping_sub((k[i / 64] >> (i % 64)) & 1));
+            let mask = value_barrier(0u64.wrapping_sub((k[i / 64] >> (i % 64)) & 1));
             for (a, s) in [
                 (&mut acc.x, &sum.x),
                 (&mut acc.y, &sum.y),
@@ -243,6 +261,7 @@ impl<const N: usize> CurveParams<N> {
                 }
             }
         }
+        wipe(&mut kf);
         acc
     }
 
@@ -373,6 +392,7 @@ pub fn p256_public(scalar: &[u8; 32]) -> [u8; 65] {
 }
 
 fn p256_mul(c: &CurveParams<4>, k: &[u8; 32], pt: &Point<4>) -> Option<([u64; 4], [u64; 4])> {
+    let _dit = DitGuard::new();
     let mut limbs = [0u64; 4];
     limbs_from_be(k, &mut limbs);
     let r = c.mul_ct(&limbs, pt);

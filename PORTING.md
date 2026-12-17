@@ -49,3 +49,37 @@ Finish condition for every module: its tests all pass, `cargo clippy --all-targe
 is clean, `cargo fmt --check` is clean. Commit on your branch with a clear message. Commits are authored ONLY by the repo-configured
 identity (Aotricx): no `Co-Authored-By` trailers, no other names/emails/orgs anywhere in commits,
 code, comments or docs.
+
+## Constant-time checks (dudect harness)
+`src/crypto/dudect.rs` (plus `dudect_*` entries next to other secret comparisons, e.g. the OAuth
+`state` check) holds `#[ignore]` timing tests: each one times a primitive on two interleaved
+classes of secret input (fixed or specially shaped vs random, or a mismatch in the first vs the
+last byte) and runs Welch's t-test on raw, percentile-cropped and second-order data. A sustained
+|t| > 4.5 (all of 3 attempts of 1e6 measurements) fails the test. Rerun after touching
+`src/crypto`, the TLS secret paths or any comparison of secrets, on both platforms, release mode,
+one test at a time, on an otherwise quiet machine:
+
+    scripts/remote.sh taskset -c 7 cargo test --release --locked --lib dudect -- --ignored --nocapture --test-threads=1
+    CLODEX_LOCAL=1 scripts/remote.sh cargo test --release --locked --lib dudect -- --ignored --nocapture --test-threads=1
+
+The full run takes about 15 minutes per platform; filter by name (e.g. `dudect x25519`) to rerun one
+entry. `CLODEX_DUDECT_SAMPLES=300000` shortens a run for diagnosis, and `CLODEX_DUDECT_DIT=1` (arm64)
+sets the CPU's data-independent-timing bit for the whole run, to tell whether an effect comes from the
+hardware. Counters: TSC on x86_64, `cntvct_el0` on arm64 (about 1 GHz on recent Apple silicon), so
+fast operations are timed in batches. Entries marked "report only" print their result but never fail:
+SHA-256 over all-zero blocks everywhere, and the SHA-2 based entries (SHA-256, HMAC key, HKDF PRK) on
+x86_64, where the Zen 4 build host times SHA-256 by operand value with no switch to turn that off
+(the `null_random_vs_random` and `sha256_fixed_a_vs_fixed_b` calibration entries show the harness is
+sound and the effect is the CPU's).
+
+Rules the harness established (keep them when changing the crypto):
+- Masks derived from secrets go through `ct::value_barrier` before use. LLVM turned the final masked
+  reduction of a P-256 point addition into a branch on x86_64 (invisible to the timing test, found in
+  the assembly), and may do so wherever it can prove a value is 0 or all ones.
+- Every entry point that computes on secrets holds a `ct::DitGuard` (AEAD key setup, seal and open,
+  X25519, P-256 scalar multiplication, HMAC/HKDF, `constant_time_eq`). Without DIT, Apple silicon
+  times X25519 and P-256 differently for low-weight or short scalars despite branch-free code.
+- Compare secrets with `crypto::constant_time_eq`, never `==` (the OAuth `state` check leaked through
+  `!=`).
+- After changes, also scan the release assembly of the hot functions for conditional branches that
+  are not loop counters or public lengths (`cargo rustc --release --lib -- --emit asm`).
