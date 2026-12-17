@@ -1191,7 +1191,18 @@ fn serve_connection(inner: &Arc<Inner>, id: u64, stream: &Arc<TcpStream>, peer: 
         // Invalidate body handles the handler may have kept.
         guard.sequence += 1;
         if !reusable {
-            if needs_linger {
+            if writer.status == status::REQUEST_ENTITY_TOO_LARGE
+                && guard
+                    .framer
+                    .remaining()
+                    .is_some_and(|n| n > 0 && n == parts.content_length as u64)
+            {
+                // A declared oversized upload was rejected before reading.
+                // Go's closeWriteAndWait allows the 413 to arrive without
+                // continuing to pull the refused body off the socket.
+                let _ = stream.shutdown(Shutdown::Write);
+                thread::sleep(LINGER);
+            } else if needs_linger {
                 linger(&mut guard.reader);
             }
             return;

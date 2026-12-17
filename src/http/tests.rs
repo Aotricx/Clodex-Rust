@@ -1186,3 +1186,25 @@ fn socks5_proxy() {
     let client = proxied(&url.replace("http://", "socks5://u:pwd@"), "HTTP_PROXY");
     assert_eq!(text(client.get("http://example.com/").unwrap()), "tunnel");
 }
+
+#[test]
+fn rejected_upload_stops_at_socket_backpressure() {
+    let server = TestServer::new(|_: &mut ServerRequest, w: &mut ResponseWriter| {
+        w.error("too large", status::REQUEST_ENTITY_TOO_LARGE);
+    });
+    let mut stream = TcpStream::connect(server.address()).unwrap();
+    stream.set_write_timeout(Some(3 * SECOND)).unwrap();
+    stream.set_read_timeout(Some(3 * SECOND)).unwrap();
+    let size = 32 << 20;
+    write!(
+        stream,
+        "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 413"));
+    // Go half-closes and waits without reading the rejected body. A sender
+    // that ignores the response must not be able to finish a large upload.
+    assert!(stream.write_all(&vec![0; size]).is_err());
+}
