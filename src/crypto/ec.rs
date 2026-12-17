@@ -10,7 +10,7 @@ use super::bigint::{
     add_masked, less_than, limbs_from_be, limbs_to_be, mont_mul, mont_n0, mont_r2, reduce_once,
     sub_assign,
 };
-use super::ct::{value_barrier, wipe};
+use super::ct::{DitGuard, value_barrier, wipe};
 use std::sync::OnceLock;
 
 /// Supported ECDSA curves.
@@ -374,6 +374,7 @@ pub fn p256_public(scalar: &[u8; 32]) -> [u8; 65] {
 }
 
 fn p256_mul(c: &CurveParams<4>, k: &[u8; 32], pt: &Point<4>) -> Option<([u64; 4], [u64; 4])> {
+    let _dit = DitGuard::new();
     let mut limbs = [0u64; 4];
     limbs_from_be(k, &mut limbs);
     let r = c.mul_ct(&limbs, pt);

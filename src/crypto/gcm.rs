@@ -6,7 +6,7 @@
 
 use super::aead::{Aead, TAG_LEN};
 use super::aes::AesKey;
-use super::ct::{constant_time_eq, wipe};
+use super::ct::{DitGuard, constant_time_eq, wipe};
 
 /// Carry-less 64x64 -> low 64 bits multiplication, constant time.
 #[inline(always)]
@@ -121,6 +121,7 @@ struct Gcm {
 
 impl Gcm {
     fn new(key: &[u8]) -> Self {
+        let _dit = DitGuard::new();
         let aes = AesKey::new(key);
         let mut h = [0u8; 16];
         aes.encrypt_block(&mut h);
@@ -165,6 +166,7 @@ impl Gcm {
     }
 
     fn seal(&self, nonce: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
+        let _dit = DitGuard::new();
         let mut out = Vec::with_capacity(plaintext.len() + TAG_LEN);
         out.extend_from_slice(plaintext);
         self.ctr(nonce, &mut out);
@@ -177,6 +179,7 @@ impl Gcm {
         if data.len() < TAG_LEN {
             return None;
         }
+        let _dit = DitGuard::new();
         let (ct, tag) = data.split_at(data.len() - TAG_LEN);
         if !constant_time_eq(&self.tag(nonce, aad, ct), tag) {
             return None;

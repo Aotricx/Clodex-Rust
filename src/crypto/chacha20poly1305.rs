@@ -2,7 +2,7 @@
 //! fixed-limb arithmetic, no tables).
 
 use super::aead::{Aead, TAG_LEN};
-use super::ct::{constant_time_eq, value_barrier, wipe};
+use super::ct::{DitGuard, constant_time_eq, value_barrier, wipe};
 
 #[inline(always)]
 fn qr(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
@@ -231,6 +231,7 @@ impl ChaCha20Poly1305 {
 
 impl Aead for ChaCha20Poly1305 {
     fn seal(&self, nonce: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
+        let _dit = DitGuard::new();
         let n = words::<3>(nonce);
         let mut out = Vec::with_capacity(plaintext.len() + TAG_LEN);
         out.extend_from_slice(plaintext);
@@ -244,6 +245,7 @@ impl Aead for ChaCha20Poly1305 {
         if ciphertext_and_tag.len() < TAG_LEN {
             return None;
         }
+        let _dit = DitGuard::new();
         let n = words::<3>(nonce);
         let (ct, tag) = ciphertext_and_tag.split_at(ciphertext_and_tag.len() - TAG_LEN);
         if !constant_time_eq(&self.tag(&n, aad, ct), tag) {

@@ -6,6 +6,7 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
+    let _dit = DitGuard::new();
     let mut diff = 0u8;
     for (x, y) in a.iter().zip(b) {
         diff |= x ^ y;
@@ -35,6 +36,64 @@ pub(crate) fn value_barrier(x: u64) -> u64 {
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         std::hint::black_box(x)
+    }
+}
+
+/// Keeps the CPU in data-independent-timing mode while alive (Arm FEAT_DIT, PSTATE.DIT), then
+/// restores the previous mode. A no-op on other architectures and on Arm cores without DIT.
+///
+/// Branch-free code is not enough on its own: without DIT, Apple silicon runs some instructions
+/// faster for particular operand values. The dudect harness measured this on an M5 for X25519
+/// and P-256 with low-weight scalars (|t| near 100) and for SHA-256 over all-zero blocks; all of
+/// it disappears with DIT set. Every entry point that computes on secrets holds one of these
+/// (the Go equivalent is `crypto/subtle.WithDataIndependentTiming`).
+#[must_use]
+pub(crate) struct DitGuard {
+    #[cfg(target_arch = "aarch64")]
+    restore: Option<u64>,
+}
+
+impl DitGuard {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        #[cfg(target_arch = "aarch64")]
+        {
+            // DIT is bit 24 of the DIT system register (S3_3_C4_C2_5); the generic name keeps
+            // assemblers that do not know the `dit` mnemonic happy.
+            const DIT: u64 = 1 << 24;
+            if !std::arch::is_aarch64_feature_detected!("dit") {
+                return DitGuard { restore: None };
+            }
+            let old: u64;
+            // SAFETY: FEAT_DIT is present (checked above), so the register is readable at EL0.
+            unsafe {
+                std::arch::asm!("mrs {}, s3_3_c4_c2_5", out(reg) old, options(nomem, nostack, preserves_flags))
+            };
+            if old & DIT != 0 {
+                return DitGuard { restore: None };
+            }
+            // SAFETY: as above; writing DIT only changes instruction timing guarantees. No
+            // `nomem`, so the compiler keeps the guarded memory accesses after it.
+            unsafe {
+                std::arch::asm!("msr s3_3_c4_c2_5, {}", in(reg) old | DIT, options(nostack, preserves_flags))
+            };
+            DitGuard { restore: Some(old) }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        DitGuard {}
+    }
+}
+
+impl Drop for DitGuard {
+    #[inline]
+    fn drop(&mut self) {
+        #[cfg(target_arch = "aarch64")]
+        if let Some(old) = self.restore {
+            // SAFETY: restores the value read in `new` on the same thread (DIT is per thread).
+            unsafe {
+                std::arch::asm!("msr s3_3_c4_c2_5, {}", in(reg) old, options(nostack, preserves_flags))
+            };
+        }
     }
 }
 
