@@ -1091,3 +1091,30 @@ fn rooted_ipv4_requires_ip_san_and_omits_sni() {
             .contains(&super::handshake::EXT_SERVER_NAME)
     );
 }
+
+#[test]
+fn bound_consecutive_ignored_records() {
+    let ccs = [20, 3, 3, 0, 1, 1];
+    assert_eq!(
+        protocol_alert(handshake_with(ccs.repeat(33))).0,
+        Alert::UNEXPECTED_MESSAGE
+    );
+    let (sh, flight) = simple_records();
+    let mut input = [sh, flight].concat();
+    let mut tx = RecordCipher::new(CipherSuite::Aes128GcmSha256, &simple_secret("s ap traffic"));
+    for _ in 0..2 {
+        for _ in 0..32 {
+            input.extend(tx.seal(23, &[]).unwrap());
+        }
+        input.extend(tx.seal(23, b"x").unwrap());
+    }
+    for _ in 0..33 {
+        input.extend(tx.seal(23, &[]).unwrap());
+    }
+    let mut stream = handshake_with(input).unwrap();
+    let mut out = [0; 2];
+    stream.read_exact(&mut out).unwrap();
+    assert_eq!(&out, b"xx");
+    assert!(stream.read(&mut out).is_err());
+    assert!(stream.write_all(b"closed").is_err());
+}

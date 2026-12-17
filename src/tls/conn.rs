@@ -93,7 +93,7 @@ pub struct TlsStream<S: Read + Write> {
     suite: CipherSuite,
     client_ap: Vec<u8>,
     server_ap: Vec<u8>,
-    handshake_done: bool,
+    non_progress: usize,
     /// The server's Finished has been processed (CCS is no longer tolerated).
     server_finished: bool,
     received_any: bool,
@@ -161,7 +161,7 @@ pub(crate) fn client_handshake<S: Read + Write>(
         suite: CipherSuite::Aes128GcmSha256,
         client_ap: Vec::new(),
         server_ap: Vec::new(),
-        handshake_done: false,
+        non_progress: 0,
         server_finished: false,
         received_any: false,
         suite_negotiated: false,
@@ -285,6 +285,19 @@ impl<S: Read + Write> TlsStream<S> {
         Ok(())
     }
 
+    // Socket timeouts alone do not stop a peer that continuously sends
+    // ignored records or control messages without delivering application data.
+    fn note_non_progress(&mut self) -> Result<(), Error> {
+        self.non_progress += 1;
+        if self.non_progress > 32 {
+            return Err(self.fatal(
+                Alert::UNEXPECTED_MESSAGE,
+                "too many consecutive non-progress records",
+            ));
+        }
+        Ok(())
+    }
+
     /// Reads and unprotects the next record. Transport errors (including timeouts) leave the
     /// buffered state intact so the call can be retried.
     fn read_record(&mut self) -> Result<Rec, Error> {
@@ -317,6 +330,7 @@ impl<S: Read + Write> TlsStream<S> {
                     if let Some(rec) = self.process_record(&raw)? {
                         return Ok(rec);
                     }
+                    self.note_non_progress()?;
                     continue;
                 }
             }
@@ -466,7 +480,10 @@ impl<S: Read + Write> TlsStream<S> {
                 return Ok(m);
             }
             match self.read_record()? {
-                Rec::Data(CT_HANDSHAKE, d) => self.hs_buf.extend_from_slice(&d),
+                Rec::Data(CT_HANDSHAKE, d) => {
+                    self.non_progress = 0;
+                    self.hs_buf.extend_from_slice(&d)
+                }
                 Rec::Data(_, _) => {
                     return Err(self.fatal(
                         Alert::UNEXPECTED_MESSAGE,
@@ -861,7 +878,7 @@ impl<S: Read + Write> TlsStream<S> {
         self.write_cipher = Some(RecordCipher::new(suite, &client_ap));
         self.client_ap = client_ap;
         self.server_ap = server_ap;
-        self.handshake_done = true;
+        self.non_progress = 0;
         Ok(())
     }
 
@@ -946,6 +963,7 @@ impl<S: Read + Write> TlsStream<S> {
 
     fn process_post_handshake(&mut self) -> Result<(), Error> {
         while let Some(msg) = self.take_handshake_msg()? {
+            self.note_non_progress()?;
             let body = &msg[4..];
             match msg[0] {
                 hs::HT_NEW_SESSION_TICKET => {
@@ -1026,6 +1044,11 @@ impl<S: Read + Write> TlsStream<S> {
             }
             match self.read_record()? {
                 Rec::Data(CT_APPLICATION_DATA, d) => {
+                    if d.is_empty() {
+                        self.note_non_progress()?;
+                        continue;
+                    }
+                    self.non_progress = 0;
                     self.app = d;
                     self.app_pos = 0;
                 }
