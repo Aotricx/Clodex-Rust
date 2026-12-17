@@ -30,11 +30,8 @@ const OID_EXT_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
 const OID_EXT_SUBJECT_ALT_NAME: &[u8] = &[0x55, 0x1d, 0x11];
 const OID_EXT_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
 const OID_EXT_NAME_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x1e];
-const OID_EXT_CERT_POLICIES: &[u8] = &[0x55, 0x1d, 0x20];
-const OID_EXT_POLICY_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x24];
 const OID_EXT_AUTHORITY_KEY_ID: &[u8] = &[0x55, 0x1d, 0x23];
 const OID_EXT_EXT_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
-const OID_EXT_INHIBIT_ANY_POLICY: &[u8] = &[0x55, 0x1d, 0x36];
 
 const OID_EKU_SERVER_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
 const OID_EKU_ANY: &[u8] = &[0x55, 0x1d, 0x25, 0x00];
@@ -442,9 +439,7 @@ impl Certificate {
                 s.finish()?;
                 self.name_constraints = Some(nc);
             }
-            // Policies are not enforced (the web PKI initial policy set is anyPolicy), but these
-            // are understood well enough to not count as unknown critical extensions.
-            OID_EXT_CERT_POLICIES | OID_EXT_POLICY_CONSTRAINTS | OID_EXT_INHIBIT_ANY_POLICY => {}
+            // Unsupported policy extensions must fail closed when critical.
             _ => {
                 if critical {
                     self.unhandled_critical.push(der::oid_to_string(oid));
@@ -872,5 +867,17 @@ mod tests {
         assert!(known(48, &[]));
         assert!(!known(4, &[]));
         assert!(!known(48, &[5, 0]));
+    }
+
+    #[test]
+    fn critical_policy_extensions_are_not_silently_ignored() {
+        let der =
+            crate::tls::pem::parse_certificates_pem(include_bytes!("testdata/chatgpt.com.pem"));
+        let mut leaf = Certificate::from_der(&der[0]).unwrap();
+        for last in [32, 36, 54] {
+            leaf.parse_extension(&[85, 29, last], true, &[48, 0])
+                .unwrap();
+            assert!(leaf.unhandled_critical.contains(&format!("2.5.29.{last}")));
+        }
     }
 }
