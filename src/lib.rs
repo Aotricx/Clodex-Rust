@@ -40,3 +40,6 @@ pub(crate) mod testutil;
 
 #[cfg(test)]
 mod livesmoke;
+
+#[cfg(test)]
+mod claudee2e;
