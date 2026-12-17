@@ -1,3 +1,29 @@
 //! Clodex: Anthropic Messages API <-> ChatGPT Codex Responses proxy (Rust port).
 
-pub mod redact status retry stopscan config notices anthropic codexwire codexstream fixtures oauth auth failure ratelimit catalog model translate tokenizer reducer commandauth anthropicstream requestprep upstream engine launcher server app;
+pub mod redact;
+pub mod status;
+pub mod retry;
+pub mod stopscan;
+pub mod config;
+pub mod notices;
+pub mod anthropic;
+pub mod codexwire;
+pub mod codexstream;
+pub mod fixtures;
+pub mod oauth;
+pub mod auth;
+pub mod failure;
+pub mod ratelimit;
+pub mod catalog;
+pub mod model;
+pub mod translate;
+pub mod tokenizer;
+pub mod reducer;
+pub mod commandauth;
+pub mod anthropicstream;
+pub mod requestprep;
+pub mod upstream;
+pub mod engine;
+pub mod launcher;
+pub mod server;
+pub mod app;
