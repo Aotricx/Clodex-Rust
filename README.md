@@ -1,16 +1,32 @@
-# Clodex
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
+    <img src="docs/assets/hero-light.svg" alt="Clodex, Rust edition: Claude Code talks to Clodex on 127.0.0.1:8484, which talks to the ChatGPT Codex backend" width="880">
+  </picture>
+</h1>
 
 <p align="center">
-  <img src="docs/assets/blue-claude.png" alt="Blue Claude logo" width="240">
+  <a href="https://github.com/Aotricx/Clodex-Rust/actions/workflows/test.yml"><img src="https://github.com/Aotricx/Clodex-Rust/actions/workflows/test.yml/badge.svg?branch=main" alt="Test status"></a>
+  <img src="https://img.shields.io/badge/dependencies-0%20crates-2ea043" alt="Zero third-party crates">
+  <img src="https://img.shields.io/badge/rust-2024%20edition-257de0?logo=rust&logoColor=white" alt="Rust 2024 edition">
+  <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-6a4ce2" alt="macOS, Linux and Windows">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-666666" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg">
+    <img src="docs/assets/stats-light.svg" alt="0 third-party crates, 3.8 MB release binary, 6 native release targets, 785 tests on 5 CI platforms" width="880">
+  </picture>
 </p>
 
 Clodex lets you run OpenAI's GPT/Codex models inside **Claude Code** using your existing ChatGPT subscription. You keep Claude Code's terminal UI, tool use, and agent loop, while a GPT model does the thinking on the other side.
 
-It's a single Rust binary with no third-party crate dependencies, no OpenAI API keys, and no multi-provider router bolted on. The HTTP/1.1, TLS, JSON, cryptography, Unicode, and tokenizer implementations are in-house and use the standard library plus platform system interfaces where needed.
+It's a single Rust binary with **no third-party crates**, no OpenAI API keys, and no multi-provider router bolted on. TLS 1.3, X.509, HTTP/1.1, gzip, JSON, the cryptography, Unicode tables and the o200k tokenizer are all in-house, built on the standard library plus thin platform interfaces. It is a drop-in port of the [Go edition](https://github.com/Aotricx/Clodex) with the same behaviour, checked against Go's own outputs: about **6× smaller, 4× lighter on memory, and twice as fast to start**, at the same throughput ([benchmarks](#benchmarks)).
 
 Anthropic-to-Codex translation, streaming, and failure handling were adapted from [raine/claude-code-proxy](https://github.com/raine/claude-code-proxy) (MIT, © Raine Virta).
 
-**Jump to:** [Let your AI set it up](#just-point-your-ai-agent-at-this) · [How it works](#how-it-works) · [Why Clodex](#why-clodex-instead-of-another-proxy) · [Before you use it](#before-you-use-it) · [Manual setup](#manual-setup) · [Commands](#commands) · [Models](#models) · [Configuration](#configuration) · [Endpoints](#endpoints) · [Troubleshooting](#troubleshooting) · [Limitations](#limitations) · [Security](#security)
+**Jump to:** [Let your AI set it up](#just-point-your-ai-agent-at-this) · [How it works](#how-it-works) · [Why Clodex](#why-clodex-instead-of-another-proxy) · [Benchmarks](#benchmarks) · [Before you use it](#before-you-use-it) · [Manual setup](#manual-setup) · [Commands](#commands) · [Models](#models) · [Configuration](#configuration) · [Endpoints](#endpoints) · [Troubleshooting](#troubleshooting) · [Limitations](#limitations) · [Security](#security)
 
 ## Just point your AI agent at this
 
@@ -19,11 +35,11 @@ If you're here to run GPT inside Claude Code, you almost certainly already have 
 Paste this into Claude Code, Codex, Cursor, or whatever agent you use:
 
 ```text
-Set up Clodex for me from https://github.com/Aotricx/Clodex.
+Set up Clodex for me from https://github.com/Aotricx/Clodex-Rust.
 
 1. Check my OS/architecture and confirm `claude` is on my PATH.
 2. Download the matching binary and .sha256 file from the latest GitHub release
-   (https://github.com/Aotricx/Clodex/releases/latest), verify the checksum,
+   (https://github.com/Aotricx/Clodex-Rust/releases/latest), verify the checksum,
    make it executable, and install it on my PATH as `clodex`
    (or build from source with the Rust toolchain if needed).
 3. Run `clodex version` and `clodex auth status`.
@@ -74,6 +90,24 @@ That trade-off is on purpose. Clodex won't add API-key mode, a second provider, 
 
 See [`docs/EVIDENCE.md`](docs/EVIDENCE.md) for what has been verified end to end against the live backend, and [Limitations](#limitations) for the known edges.
 
+## Benchmarks
+
+Same requests, same fake Codex upstream, release builds of both editions side by side ([method and raw numbers](docs/BENCHMARKS.md)).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-dark.svg">
+  <img src="docs/assets/bench-light.svg" alt="Rust vs Go: binary 3.8 vs 22.2 MB; peak memory 11.1 vs 43.8 MiB; warm startup 12.6 vs 24.0 ms; added latency p50 31.7 vs 30.9 ms and p99 42.7 vs 40.5 ms at 240 clients; throughput 700 vs 705 req/s" width="880">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/soak-dark.svg">
+  <img src="docs/assets/soak-light.svg" alt="Resident memory over a 30-minute soak: Rust flat at about 10 MiB, Go flat at about 43 MiB, zero errors" width="880">
+</picture>
+
+- **Small and light.** 3.8 MB static binary and about a quarter of the Go edition's memory under load, flat for 30 minutes (102,534 requests, zero errors).
+- **Same speed where it counts.** Clodex is network-bound: at 240 concurrent clients both editions add about 31 ms on top of the upstream and serve about 700 requests per second.
+- **Nothing left behind.** After every burst the Rust edition drains back to 5 threads and 6 file descriptors.
+
 ## Before you use it
 
 - **Not affiliated.** Clodex is not affiliated with or endorsed by OpenAI or Anthropic. "Claude", "Claude Code", "ChatGPT", and "Codex" belong to their respective owners.
@@ -86,7 +120,7 @@ You'll need Claude Code installed (`claude` on your `PATH`), an active ChatGPT s
 
 ### 1. Install
 
-Each [GitHub release](https://github.com/Aotricx/Clodex/releases/latest) includes six platform binaries and matching `.sha256` checksum files:
+Each [GitHub release](https://github.com/Aotricx/Clodex-Rust/releases/latest) includes six platform binaries and matching `.sha256` checksum files:
 
 - `clodex-darwin-arm64`, `clodex-darwin-amd64`
 - `clodex-linux-arm64`, `clodex-linux-amd64`
