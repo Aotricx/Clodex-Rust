@@ -849,7 +849,7 @@ fn shutdown_waits_for_active_requests() {
     let address = server.address();
     assert_eq!(
         e.message(),
-        format!("dial tcp {address}: connect: connection refused")
+        format!("dial tcp {address}: {}", refused_reason())
     );
 }
 
@@ -1134,6 +1134,14 @@ fn connect_proxy_tunnels_https() {
     }
 }
 
+fn refused_reason() -> &'static str {
+    if cfg!(windows) {
+        "connectex: No connection could be made because the target machine actively refused it."
+    } else {
+        "connect: connection refused"
+    }
+}
+
 #[test]
 fn proxy_failures() {
     let url = canned(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
@@ -1146,7 +1154,7 @@ fn proxy_failures() {
     let e = proxied(&closed.to_string(), "HTTPS_PROXY").get("https://example.com/");
     assert_eq!(
         e.unwrap_err().message(),
-        format!("proxyconnect tcp: dial tcp {closed}: connect: connection refused")
+        format!("proxyconnect tcp: dial tcp {closed}: {}", refused_reason())
     );
 }
 

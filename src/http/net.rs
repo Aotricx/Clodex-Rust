@@ -73,6 +73,14 @@ pub(super) fn join_host_port(host: &str, port: u16) -> String {
 
 /// An I/O error's text as Go prints the same system error.
 pub(super) fn go_message(e: &io::Error) -> String {
+    if e.raw_os_error().is_some()
+        && !matches!(
+            e.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        )
+    {
+        return crate::errno::error_text(e);
+    }
     let text = match e.kind() {
         io::ErrorKind::ConnectionRefused => "connection refused",
         io::ErrorKind::ConnectionReset => "connection reset by peer",
@@ -190,6 +198,7 @@ fn dial_each(addresses: &[SocketAddr], deadline: Option<Instant>) -> io::Result<
             Err(e) => {
                 let reason = match e.kind() {
                     io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "i/o timeout".into(),
+                    _ if cfg!(windows) => format!("connectex: {}", go_message(&e)),
                     _ => format!("connect: {}", go_message(&e)),
                 };
                 first_error.get_or_insert_with(|| {

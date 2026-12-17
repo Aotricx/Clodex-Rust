@@ -414,7 +414,7 @@ mod windows {
     }
 
     fn last_error() -> String {
-        std::io::Error::last_os_error().to_string()
+        crate::errno::error_text(&std::io::Error::last_os_error())
     }
 
     pub(super) fn verify(chain: &[Vec<u8>], host: &str) -> Result<(), (Alert, String)> {
@@ -541,7 +541,7 @@ mod windows {
                 Alert::BAD_CERTIFICATE,
                 format!(
                     "x509: certificate verification failed: {}",
-                    std::io::Error::from_raw_os_error(code as i32)
+                    crate::errno::error_text(&std::io::Error::from_raw_os_error(code as i32))
                 ),
             )),
         }

@@ -57,7 +57,7 @@ pub fn serve(
     if let Some(f) = ready {
         f(listener
             .local_addr()
-            .map_err(|e| Error::Message(e.to_string()))?)
+            .map_err(|e| Error::Message(crate::errno::error_text(&e)))?)
     }
     let server = http::Server::new(guard(handler), server_config(ctx));
     let stop = ctx.child();
@@ -74,7 +74,8 @@ pub fn serve(
         let result = server.serve(listener);
         stop.cancel();
         shutdown.join().unwrap()?;
-        result.map_err(|e| Error::Message(format!("serve Clodex: {e}")))
+        result
+            .map_err(|e| Error::Message(format!("serve Clodex: {}", crate::errno::error_text(&e))))
     })
 }
 fn server_config(ctx: &Cancel) -> http::ServerConfig {

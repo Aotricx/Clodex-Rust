@@ -150,7 +150,7 @@ fn listen_for_callback(ports: &[u16]) -> Result<(TcpListener, u16), OAuthError> 
             Ok((actual_port, listener)) => return Ok((listener, actual_port)),
             Err(error) => failures.push(format!(
                 "bind OAuth callback 127.0.0.1:{port}: listen tcp4 127.0.0.1:{port}: bind: {}",
-                errno_text(&error)
+                crate::errno::error_text(&error)
             )),
         }
     }
@@ -158,16 +158,6 @@ fn listen_for_callback(ports: &[u16]) -> Result<(TcpListener, u16), OAuthError> 
         return Err(OAuthError::message("no OAuth callback ports configured"));
     }
     Err(OAuthError::Message(failures.join("\n")))
-}
-
-/// An OS error the way Go's `syscall.Errno` prints it: no code, lower-case start.
-fn errno_text(error: &io::Error) -> String {
-    let text = error.to_string();
-    let text = text.split(" (os error ").next().unwrap_or_default();
-    let mut chars = text.chars();
-    chars.next().map_or(String::new(), |first| {
-        first.to_lowercase().chain(chars).collect()
-    })
 }
 
 fn generate_state(random: Option<&RandomSource>) -> Result<String, OAuthError> {
@@ -214,7 +204,7 @@ impl CallbackServer {
                 let (server, events) = (server.clone(), events.clone());
                 spawn_tracked(threads, move || {
                     if let Err(error) = server.serve(listener) {
-                        let _ = events.send(Event::ServerStopped(errno_text(&error)));
+                        let _ = events.send(Event::ServerStopped(crate::errno::error_text(&error)));
                     }
                 })
             })
@@ -387,7 +377,7 @@ fn run_browser_command(cancel: &Cancel, name: &str, args: &[&str]) -> Result<(),
                     go_quote(name)
                 )
             }
-            _ => format!("fork/exec {name}: {}", errno_text(&error)),
+            _ => format!("fork/exec {name}: {}", crate::errno::error_text(&error)),
         })?;
     loop {
         match child.try_wait() {
@@ -405,7 +395,7 @@ fn run_browser_command(cancel: &Cancel, name: &str, args: &[&str]) -> Result<(),
                     return Err(error.to_string());
                 }
             }
-            Err(error) => return Err(errno_text(&error)),
+            Err(error) => return Err(crate::errno::error_text(&error)),
         }
     }
 }

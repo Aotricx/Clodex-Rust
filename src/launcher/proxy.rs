@@ -127,7 +127,10 @@ pub fn probe_health(context: &ProbeContext, target: &str) -> Result<Health, Erro
         .take(MAX_HEALTH_RESPONSE_BYTES + 1)
         .read_to_end(&mut body)
     {
-        return Err(foreign(target, &format!("read health response: {error}")));
+        return Err(foreign(
+            target,
+            &format!("read health response: {}", crate::errno::error_text(&error)),
+        ));
     }
     if body.len() as u64 > MAX_HEALTH_RESPONSE_BYTES {
         return Err(foreign(target, "oversized health response"));

@@ -12,6 +12,7 @@ pub mod config;
 pub mod crypto;
 pub mod encoding;
 pub mod engine;
+mod errno;
 pub mod failure;
 pub mod fixtures;
 pub mod http;

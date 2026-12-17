@@ -758,7 +758,7 @@ impl Transport {
             .spawn(move || {
                 let _ = result_sender.send(Some(inner.establish(&thread_route)));
             })
-            .map_err(|e| transport(format!("dial tcp: {e}")))?;
+            .map_err(|e| transport(format!("dial tcp: {}", crate::errno::error_text(&e))))?;
         let _guard = limits.cancel.as_ref().map(|cancel| {
             CancelGuard::new(cancel, move || {
                 let _ = sender.send(None);
@@ -1011,7 +1011,7 @@ impl TransportInner {
             let stream = self.connector.connect(host, port, self.config.dial_timeout);
             stream.map_err(|e| match e.kind() {
                 io::ErrorKind::TimedOut => Error::new(ErrorKind::Timeout, e.to_string()),
-                _ => transport(e.to_string()),
+                _ => transport(crate::errno::error_text(&e)),
             })
         };
         let Some(proxy) = &route.proxy else {

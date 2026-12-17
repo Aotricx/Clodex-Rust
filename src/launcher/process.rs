@@ -1,7 +1,7 @@
 //! Spawning real child processes (Go `os/exec`).
 
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -310,7 +310,7 @@ fn find_executable(path: &Path) -> Result<PathBuf, String> {
         return Err("is a directory".into());
     }
     if metadata.permissions().mode() & 0o111 == 0 {
-        return Err(error_text(&io::Error::from_raw_os_error(13)));
+        return Err(error_text(&std::io::Error::from_raw_os_error(13)));
     }
     Ok(path.to_path_buf())
 }
@@ -336,5 +336,10 @@ fn find_executable(path: &Path) -> Result<PathBuf, String> {
             return Ok(candidate);
         }
     }
-    Err(error_text(&io::Error::from(io::ErrorKind::NotFound)))
+    Err(if has_extension {
+        "file does not exist"
+    } else {
+        "executable file not found in %PATH%"
+    }
+    .to_owned())
 }

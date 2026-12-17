@@ -148,7 +148,12 @@ fn callback_listener_binds_ipv4_loopback_only() {
     assert_eq!(
         error,
         format!(
-            "bind OAuth callback 127.0.0.1:{port}: listen tcp4 127.0.0.1:{port}: bind: address already in use"
+            "bind OAuth callback 127.0.0.1:{port}: listen tcp4 127.0.0.1:{port}: bind: {}",
+            if cfg!(windows) {
+                "Only one usage of each socket address (protocol/network address/port) is normally permitted."
+            } else {
+                "address already in use"
+            }
         )
     );
 }

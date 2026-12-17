@@ -49,24 +49,7 @@ impl From<PathError> for AuthError {
     }
 }
 
-/// The system's message as Go words it: no "(os error N)", lowercase on Unix.
-pub(crate) fn error_text(error: &io::Error) -> String {
-    let text = error.to_string();
-    let Some(code) = error.raw_os_error() else {
-        return text;
-    };
-    let text = text
-        .strip_suffix(&format!(" (os error {code})"))
-        .unwrap_or(&text);
-    let mut chars = text.chars();
-    match (chars.next(), chars.clone().next()) {
-        // Keep acronyms ("RPC struct is bad").
-        (Some(first), second) if cfg!(unix) && !second.is_some_and(char::is_uppercase) => {
-            format!("{}{}", first.to_ascii_lowercase(), chars.as_str())
-        }
-        _ => text.to_owned(),
-    }
-}
+pub(crate) use crate::errno::error_text;
 
 fn not_a_directory() -> io::Error {
     io::Error::new(io::ErrorKind::NotADirectory, "not a directory")
