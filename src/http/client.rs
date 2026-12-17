@@ -716,6 +716,11 @@ impl Transport {
                 .and_then(|cancel| CancelGuard::shutdown(cancel, &*conn.reader.get_ref().stream));
             match inner.round_trip(&mut conn, &head, &mut request.body, &limits) {
                 Ok((response, keep_alive)) => {
+                    // Winsock shutdown can wake the peer and yield its final
+                    // response before cancellation of the pending recv wins.
+                    if limits.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
+                        return Err(Error::new(ErrorKind::Cancelled, Cancelled.to_string()));
+                    }
                     let keep_alive = keep_alive
                         && !inner.config.disable_keep_alives
                         && !request.headers.has_token("Connection", "close");

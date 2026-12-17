@@ -107,7 +107,13 @@ fn free_callback_port() -> u16 {
     let base = 20_000 + (std::process::id() % 100) * 100;
     loop {
         let port = base as u16 + NEXT.fetch_add(1, Ordering::SeqCst) as u16;
-        if TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err() {
+        // Windows has no fork window. A bind checks for reserved ports
+        // too and avoids a two-second SYN retry for each unused port.
+        #[cfg(windows)]
+        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok();
+        #[cfg(not(windows))]
+        let free = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err();
+        if free {
             return port;
         }
     }

@@ -149,6 +149,12 @@ pub fn spawn_command(cancel: &Cancel, command: Command) -> Result<Arc<dyn Proces
     cancel.check().map_err(|_| Error::canceled())?;
     let mut child = std::process::Command::new(&command.path);
     child.args(&command.args).env_clear();
+    // Go os/exec.addCriticalEnv preserves SYSTEMROOT for Winsock and
+    // other system DLLs. An explicit value (even empty) takes precedence.
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SYSTEMROOT") {
+        child.env("SYSTEMROOT", root);
+    }
     for entry in &command.env {
         // Go passes entries verbatim; entries without '=' cannot be expressed here.
         if let Some((key, value)) = entry.split_once('=')
