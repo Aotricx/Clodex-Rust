@@ -303,13 +303,14 @@ fn fresh_boundaries_and_identity() {
     let now = at("2026-07-21T12:00:00Z");
     let mut base = valid_catalog();
     base.fetched_at = now - DEFAULT_TTL;
-    let nano = Duration::from_nanos(1);
+    // One representable tick past each inclusive boundary.
+    let tick = Duration::from_nanos(if cfg!(windows) { 100 } else { 1 });
     type Mutate = Option<Box<dyn Fn(&mut Catalog)>>;
     let tests: Vec<(&str, Mutate, &str, &str, bool)> = vec![
         ("age equal ttl", None, CLIENT_VERSION, BACKEND_URL, true),
         (
             "age beyond ttl",
-            Some(Box::new(move |c| c.fetched_at = now - DEFAULT_TTL - nano)),
+            Some(Box::new(move |c| c.fetched_at = now - DEFAULT_TTL - tick)),
             CLIENT_VERSION,
             BACKEND_URL,
             false,
@@ -354,7 +355,7 @@ fn fresh_boundaries_and_identity() {
         (
             "future beyond tolerance",
             Some(Box::new(move |c| {
-                c.fetched_at = now + Duration::from_secs(30) + nano
+                c.fetched_at = now + Duration::from_secs(30) + tick
             })),
             CLIENT_VERSION,
             BACKEND_URL,
@@ -731,12 +732,19 @@ fn save_writes_go_cache_envelope() {
   ]
 }
 "#;
+    // Windows SystemTime (like Go walltime) counts 100 ns ticks.
+    #[cfg(windows)]
+    let want = want.replace(".000000123Z", ".0000001Z");
     assert_eq!(fs::read_to_string(&path).unwrap(), want);
     assert_eq!(
         load_file("/nonexistent/x.json", Source::Cache)
             .unwrap_err()
             .to_string(),
-        r#"read catalog "/nonexistent/x.json": open /nonexistent/x.json: no such file or directory"#
+        if cfg!(windows) {
+            r#"read catalog "/nonexistent/x.json": open /nonexistent/x.json: The system cannot find the path specified."#
+        } else {
+            r#"read catalog "/nonexistent/x.json": open /nonexistent/x.json: no such file or directory"#
+        }
     );
     assert_eq!(
         save(dir.join("a/b"), &Catalog::default())

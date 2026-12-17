@@ -309,6 +309,11 @@ fn leading_fraction(s: &[u8]) -> (u64, f64, &[u8]) {
 
 /// Splits a timestamp into floor Unix seconds and nanoseconds within the second.
 pub fn unix_parts(t: SystemTime) -> (i64, u32) {
+    // The minimum FILETIME is our sentinel for Go's unrepresentable zero.
+    #[cfg(windows)]
+    if t == zero_time() {
+        return (-62_135_596_800, 0);
+    }
     match t.duration_since(UNIX_EPOCH) {
         Ok(d) => (d.as_secs() as i64, d.subsec_nanos()),
         Err(e) => {
@@ -404,7 +409,10 @@ const MONTHS: [&str; 12] = [
 /// Formats a timestamp in UTC as Go's `time.RFC3339Nano` (the layout
 /// `time.Time.MarshalJSON` uses, without the surrounding quotes).
 pub fn format_rfc3339_nano(t: SystemTime) -> String {
-    let (secs, nanos) = unix_parts(t);
+    format_parts(unix_parts(t))
+}
+
+fn format_parts((secs, nanos): (i64, u32)) -> String {
     let days = secs.div_euclid(86_400);
     let sod = secs.rem_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
@@ -611,7 +619,7 @@ pub fn format_rfc3339(t: SystemTime) -> String {
 }
 
 pub(crate) fn format_unix_seconds(seconds: i64) -> String {
-    format_rfc3339(from_unix(seconds, 0))
+    format_parts((seconds, 0))
 }
 
 /// Parses a Go `time.RFC3339` / `time.RFC3339Nano` timestamp
@@ -1053,6 +1061,7 @@ mod tests {
             format_rfc3339_nano(t + Duration::from_millis(1500)),
             "2026-07-21T14:30:01.5Z"
         );
+        assert_eq!(unix_parts(zero_time()), (-62_135_596_800, 0));
         assert_eq!(format_rfc3339_nano(zero_time()), "0001-01-01T00:00:00Z");
         let http = format_http_date(t);
         assert_eq!(http, "Tue, 21 Jul 2026 14:30:00 GMT");
