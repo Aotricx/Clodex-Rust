@@ -1,5 +1,5 @@
 //! In-house base64 (std + URL alphabets, padded or raw) and hex, matching Go's
-//! `encoding/base64` and `encoding/hex` semantics (strict decoding; no whitespace).
+//! `encoding/base64` and `encoding/hex` semantics (non-`Strict()`: nonzero trailing bits are accepted).
 
 const STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -72,7 +72,8 @@ impl Base64 {
         }
     }
 
-    /// Strict decode (Go `DecodeString`). Go skips '\r' and '\n'; so do we.
+    /// Go `DecodeString`. Like Go's default (non-`Strict()`) encodings, nonzero trailing bits
+    /// are ignored. Go skips '\r' and '\n'; so do we.
     pub fn decode(&self, src: impl AsRef<[u8]>) -> Result<Vec<u8>, CorruptInputError> {
         let src = src.as_ref();
         let mut rev = [0xffu8; 256];
@@ -154,16 +155,10 @@ fn finish(
         0 => Ok(()),
         1 => Err(CorruptInputError(pos[0])),
         2 => {
-            if quad[1] & 0x0f != 0 {
-                return Err(CorruptInputError(pos[1]));
-            }
             out.push((quad[0] << 2) | (quad[1] >> 4));
             Ok(())
         }
         _ => {
-            if quad[2] & 0x03 != 0 {
-                return Err(CorruptInputError(pos[2]));
-            }
             out.push((quad[0] << 2) | (quad[1] >> 4));
             out.push((quad[1] << 4) | (quad[2] >> 2));
             Ok(())
@@ -225,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_errors_like_go() {
+    fn decode_errors_and_leniency_like_go() {
         assert_eq!(
             STD_ENCODING.decode("Zg=").unwrap_err().to_string(),
             "illegal base64 data at input byte 3"
@@ -239,10 +234,8 @@ mod tests {
             RAW_STD_ENCODING.decode("Zg==").unwrap_err(),
             CorruptInputError(2)
         );
-        assert_eq!(
-            RAW_STD_ENCODING.decode("Zh").unwrap_err(),
-            CorruptInputError(1)
-        );
+        assert_eq!(RAW_STD_ENCODING.decode("Zh").unwrap(), b"f");
+        assert_eq!(STD_ENCODING.decode("Zm9=").unwrap(), b"fo");
         assert_eq!(STD_ENCODING.decode("Zm9v\nYmFy").unwrap(), b"foobar");
     }
 
