@@ -519,7 +519,7 @@ impl<S: Read + Write> TlsStream<S> {
         config: &Config,
         params: &HelloParams,
     ) -> Result<(), Error> {
-        let build = |shares: &[(u16, Vec<u8>)], cookie: Option<&[u8]>| -> Vec<u8> {
+        let build = |shares: &[(u16, Vec<u8>)], cookie: Option<&[u8]>| {
             hs::client_hello(&ClientHelloSpec {
                 random: &params.random,
                 session_id: &params.session_id,
@@ -530,7 +530,8 @@ impl<S: Read + Write> TlsStream<S> {
             })
         };
         let mut shares = vec![(hs::GROUP_X25519, params.public_share(hs::GROUP_X25519))];
-        let ch = build(&shares, None);
+        let ch = build(&shares, None)
+            .ok_or_else(|| self.fatal(Alert::INTERNAL_ERROR, "invalid ClientHello extensions"))?;
         #[cfg(test)]
         let ch = params.client_hello_overrides.first().cloned().unwrap_or(ch);
         let sent = hs::parse_client_hello(&ch).ok_or_else(|| Error::Protocol {
@@ -665,7 +666,9 @@ impl<S: Read + Write> TlsStream<S> {
                     self.write_records(CT_CHANGE_CIPHER_SPEC, &[1])?;
                     ccs_sent = true;
                 }
-                let ch2 = build(&shares, cookie.as_deref());
+                let ch2 = build(&shares, cookie.as_deref()).ok_or_else(|| {
+                    self.fatal(Alert::ILLEGAL_PARAMETER, "retry extensions too large")
+                })?;
                 #[cfg(test)]
                 let ch2 = params.client_hello_overrides.get(1).cloned().unwrap_or(ch2);
                 transcript.extend_from_slice(&ch2);

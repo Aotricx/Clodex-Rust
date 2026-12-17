@@ -84,7 +84,7 @@ pub(crate) struct ClientHelloSpec<'a> {
 }
 
 /// Encodes a complete ClientHello message (with header).
-pub(crate) fn client_hello(spec: &ClientHelloSpec<'_>) -> Vec<u8> {
+pub(crate) fn client_hello(spec: &ClientHelloSpec<'_>) -> Option<Vec<u8>> {
     let mut b = Vec::with_capacity(512);
     put_u16(&mut b, TLS12); // legacy_version
     b.extend_from_slice(spec.random);
@@ -125,6 +125,9 @@ pub(crate) fn client_hello(spec: &ClientHelloSpec<'_>) -> Vec<u8> {
     if !spec.alpn.is_empty() {
         let mut list = Vec::new();
         for p in spec.alpn {
+            if p.is_empty() || p.len() > 255 || list.len() + 1 + p.len() > 65533 {
+                return None;
+            }
             put_vec8(&mut list, p);
         }
         let mut body = Vec::new();
@@ -134,6 +137,9 @@ pub(crate) fn client_hello(spec: &ClientHelloSpec<'_>) -> Vec<u8> {
     put_ext(&mut exts, EXT_SUPPORTED_VERSIONS, &[2, 0x03, 0x04]);
     if let Some(cookie) = spec.cookie {
         let mut body = Vec::new();
+        if cookie.len() > 65533 {
+            return None;
+        }
         put_vec16(&mut body, cookie);
         put_ext(&mut exts, EXT_COOKIE, &body);
     }
@@ -147,8 +153,9 @@ pub(crate) fn client_hello(spec: &ClientHelloSpec<'_>) -> Vec<u8> {
         put_vec16(&mut body, &shares);
         put_ext(&mut exts, EXT_KEY_SHARE, &body);
     }
+    u16::try_from(exts.len()).ok()?;
     put_vec16(&mut b, &exts);
-    message(HT_CLIENT_HELLO, &b)
+    Some(message(HT_CLIENT_HELLO, &b))
 }
 
 /// Fields of a ClientHello we need to remember (parsed from whatever we actually sent).
@@ -284,7 +291,8 @@ mod tests {
             alpn: &alpn,
             key_shares: &shares,
             cookie: Some(b"c"),
-        });
+        })
+        .unwrap();
         assert_eq!(ch[0], HT_CLIENT_HELLO);
         let sent = parse_client_hello(&ch).unwrap();
         assert_eq!(sent.session_id, vec![1; 32]);

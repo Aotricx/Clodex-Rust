@@ -900,3 +900,29 @@ fn live_http_client_https_get() {
         body.len()
     );
 }
+
+#[test]
+fn retry_cookie_must_fit_the_second_hello() {
+    let mut exts = vec![0, 43, 0, 2, 3, 4, 0, 44];
+    let len = 65470u16;
+    exts.extend_from_slice(&(len + 2).to_be_bytes());
+    exts.extend_from_slice(&len.to_be_bytes());
+    exts.resize(exts.len() + usize::from(len), 7);
+    let record = server_hello_record(&[], super::handshake::HRR_RANDOM, 0x1301, &exts);
+    let input = record[5..]
+        .chunks(16384)
+        .flat_map(|part| super::record::plaintext_record(22, 0x0303, part))
+        .collect();
+    let (alert, reason) = protocol_alert(handshake_with(input));
+    assert_eq!(alert, Alert::ILLEGAL_PARAMETER);
+    assert!(reason.contains("retry extensions"));
+}
+
+#[test]
+fn invalid_alpn_lengths_fail_before_encoding() {
+    for protocols in [vec![vec![]], vec![vec![1; 256]], vec![vec![1; 255]; 256]] {
+        let config = Config::with_alpn(protocols);
+        let result = client_handshake(Mock::new(vec![]), "example.com", &config, simple_params());
+        assert_eq!(protocol_alert(result).0, Alert::INTERNAL_ERROR);
+    }
+}
