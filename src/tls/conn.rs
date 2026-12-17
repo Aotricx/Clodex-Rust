@@ -120,6 +120,7 @@ impl<S: Read + Write> std::fmt::Debug for TlsStream<S> {
 
 /// Validates the server name and returns the SNI value to send (None for IP literals).
 fn sni_for(server_name: &str) -> Result<Option<String>, Error> {
+    let server_name = server_name.strip_suffix('.').unwrap_or(server_name);
     let bare = server_name
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
@@ -127,7 +128,7 @@ fn sni_for(server_name: &str) -> Result<Option<String>, Error> {
     if bare.parse::<IpAddr>().is_ok() {
         return Ok(None);
     }
-    let host = server_name.strip_suffix('.').unwrap_or(server_name);
+    let host = server_name;
     let valid = !host.is_empty()
         && host.len() <= 253
         && host.split('.').all(|l| {

@@ -30,6 +30,7 @@ pub(crate) fn verify_server(
             "tls: server sent no certificates".into(),
         ));
     }
+    let host = host.strip_suffix('.').unwrap_or(host);
     let host = host
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))

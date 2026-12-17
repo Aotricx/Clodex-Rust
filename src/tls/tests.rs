@@ -1070,3 +1070,24 @@ fn fuzz_records_and_handshake_messages() {
         }
     });
 }
+
+#[test]
+fn rooted_ipv4_requires_ip_san_and_omits_sni() {
+    let mut cert = chain("chatgpt.com").remove(0);
+    cert.dns_names = vec!["127.0.0.1".into()];
+    assert!(super::x509::verify_hostname(&cert, "127.0.0.1.").is_err());
+    cert.ip_addresses.push("127.0.0.1".parse().unwrap());
+    assert!(super::x509::verify_hostname(&cert, "127.0.0.1.").is_ok());
+    let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut mock = Mock::new(vec![]);
+    mock.log = Some(log.clone());
+    let mut params = simple_params();
+    params.client_hello_overrides.clear();
+    let _ = client_handshake(mock, "127.0.0.1.", &Config::default(), params);
+    let hello = super::handshake::parse_client_hello(&log.borrow()[5..]).unwrap();
+    assert!(
+        !hello
+            .extensions
+            .contains(&super::handshake::EXT_SERVER_NAME)
+    );
+}

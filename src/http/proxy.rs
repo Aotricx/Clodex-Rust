@@ -147,6 +147,7 @@ impl NoProxy {
                 Some(_) => (entry.as_str(), ""),
                 None => split_host_port(&entry),
             };
+            let host = host.strip_suffix('.').unwrap_or(host);
             if let Some(ip) = parse_ip(host) {
                 let width = if ip.is_ipv4() { 32 } else { 128 };
                 out.addresses.push((ip, width, port.to_string()));
@@ -174,8 +175,12 @@ impl NoProxy {
     }
 
     fn allows(&self, host: &str, port: &str) -> bool {
+        let host = host.strip_suffix('.').unwrap_or(host);
         let ip = parse_ip(host);
-        if host == "localhost" || ip.is_some_and(|ip| ip.is_loopback()) || self.all {
+        if host.eq_ignore_ascii_case("localhost")
+            || ip.is_some_and(|ip| ip.is_loopback())
+            || self.all
+        {
             return false;
         }
         let host = host.trim().to_lowercase();
@@ -249,7 +254,15 @@ mod tests {
         assert_eq!(choose(&both, "http://insecure.tld/"), "http://h");
         let cgi = [("HTTP_PROXY", "h"), ("REQUEST_METHOD", "GET")];
         assert!(choose(&cgi, "http://example.com/").starts_with("refusing to use HTTP_PROXY"));
-        for host in ["localhost", "127.0.0.1", "127.0.0.2:80", "[::1]:99"] {
+        for host in [
+            "localhost",
+            "LOCALHOST",
+            "Localhost.",
+            "127.0.0.1.",
+            "127.0.0.1",
+            "127.0.0.2:80",
+            "[::1]:99",
+        ] {
             assert_eq!(
                 choose(&[("HTTP_PROXY", "p")], &format!("http://{host}/")),
                 "direct"
@@ -263,6 +276,7 @@ mod tests {
              192.168.1.2:81, 192.168.1.4:80, 10.0.0.0/30, 2001:db8::52:0:1, 2002:db8:a::45/64";
         for (host, proxied) in [
             ("foobar.com", false),
+            ("foobar.com.", false),
             ("www.foobar.com", false),
             ("foofoobar.com", true),
             ("FOOBAR.com", false),

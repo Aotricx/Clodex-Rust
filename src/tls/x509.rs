@@ -708,10 +708,11 @@ impl std::error::Error for HostnameError {}
 /// Verifies that `cert` is valid for `host` (an IP literal or DNS name). Only the
 /// subjectAltName extension is consulted, as in Go and current browsers.
 pub fn verify_hostname(cert: &Certificate, host: &str) -> Result<(), HostnameError> {
-    let bare = host
+    let identity = host.strip_suffix('.').unwrap_or(host);
+    let bare = identity
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host);
+        .unwrap_or(identity);
     if let Ok(ip) = bare.parse::<IpAddr>() {
         if cert
             .ip_addresses
