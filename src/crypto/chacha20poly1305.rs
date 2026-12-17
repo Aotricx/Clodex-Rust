@@ -2,7 +2,7 @@
 //! fixed-limb arithmetic, no tables).
 
 use super::aead::{Aead, TAG_LEN};
-use super::ct::{constant_time_eq, wipe};
+use super::ct::{constant_time_eq, value_barrier, wipe};
 
 #[inline(always)]
 fn qr(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
@@ -175,7 +175,7 @@ impl Poly1305 {
         c = g1 >> 44;
         g1 &= M44;
         let g2 = h2.wrapping_add(c).wrapping_sub(1 << 42);
-        let mask = (g2 >> 63).wrapping_sub(1); // all ones if no borrow
+        let mask = value_barrier((g2 >> 63).wrapping_sub(1)); // all ones if no borrow
         h0 = (h0 & !mask) | (g0 & mask);
         h1 = (h1 & !mask) | (g1 & mask);
         h2 = (h2 & !mask) | (g2 & mask);

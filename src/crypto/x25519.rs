@@ -1,7 +1,7 @@
 //! X25519 Diffie-Hellman (RFC 7748). Constant-time Montgomery ladder over GF(2^255 - 19) with
 //! five 51-bit limbs.
 
-use super::ct::wipe;
+use super::ct::{value_barrier, wipe};
 
 const MASK: u64 = (1 << 51) - 1;
 
@@ -142,7 +142,7 @@ impl Fe {
 /// Swaps `a` and `b` iff `bit` is 1, without branching.
 #[inline(always)]
 fn cswap(bit: u64, a: &mut Fe, b: &mut Fe) {
-    let mask = std::hint::black_box(0u64.wrapping_sub(bit));
+    let mask = value_barrier(0u64.wrapping_sub(bit));
     for (x, y) in a.0.iter_mut().zip(b.0.iter_mut()) {
         let t = mask & (*x ^ *y);
         *x ^= t;

@@ -10,7 +10,7 @@ use super::bigint::{
     add_masked, less_than, limbs_from_be, limbs_to_be, mont_mul, mont_n0, mont_r2, reduce_once,
     sub_assign,
 };
-use super::ct::wipe;
+use super::ct::{value_barrier, wipe};
 use std::sync::OnceLock;
 
 /// Supported ECDSA curves.
@@ -198,7 +198,8 @@ impl<const N: usize> CurveParams<N> {
 
     /// Affine coordinates out of Montgomery form; `None` for the point at infinity.
     fn affine(&self, pt: &Point<N>) -> Option<([u64; N], [u64; N])> {
-        if pt.z == [0; N] {
+        // OR all limbs instead of `==` (an early-exit `bcmp` on the secret-derived Z).
+        if value_barrier(pt.z.iter().fold(0, |acc, l| acc | l)) == 0 {
             return None;
         }
         let zi = self.p.invert(&pt.z);
@@ -232,7 +233,7 @@ impl<const N: usize> CurveParams<N> {
         for i in (0..64 * N).rev() {
             acc = self.add(&acc, &acc);
             let sum = self.add(&acc, pt);
-            let mask = std::hint::black_box(0u64.wrapping_sub((k[i / 64] >> (i % 64)) & 1));
+            let mask = value_barrier(0u64.wrapping_sub((k[i / 64] >> (i % 64)) & 1));
             for (a, s) in [
                 (&mut acc.x, &sum.x),
                 (&mut acc.y, &sum.y),
