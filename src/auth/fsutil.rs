@@ -12,13 +12,13 @@ use super::error::AuthError;
 use crate::crypto::fill_random;
 
 /// Go `*fs.PathError` (or `*os.LinkError`): `subject` is the operation and its path(s).
-pub(super) struct PathError {
+pub(crate) struct PathError {
     subject: String,
     pub source: io::Error,
 }
 
 impl PathError {
-    fn new(operation: &str, path: &Path, source: io::Error) -> Self {
+    pub(crate) fn new(operation: &str, path: &Path, source: io::Error) -> Self {
         PathError {
             subject: format!("{operation} {}", path.display()),
             source,
@@ -50,7 +50,7 @@ impl From<PathError> for AuthError {
 }
 
 /// The system's message as Go words it: no "(os error N)", lowercase on Unix.
-pub(super) fn error_text(error: &io::Error) -> String {
+pub(crate) fn error_text(error: &io::Error) -> String {
     let text = error.to_string();
     let Some(code) = error.raw_os_error() else {
         return text;
@@ -72,7 +72,7 @@ fn not_a_directory() -> io::Error {
     io::Error::new(io::ErrorKind::NotADirectory, "not a directory")
 }
 
-pub(super) fn read_file(path: &Path) -> Result<Vec<u8>, PathError> {
+pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>, PathError> {
     let mut file = File::open(path).map_err(|error| PathError::new("open", path, error))?;
     let mut data = Vec::new();
     file.read_to_end(&mut data)
@@ -80,12 +80,12 @@ pub(super) fn read_file(path: &Path) -> Result<Vec<u8>, PathError> {
     Ok(data)
 }
 
-pub(super) fn lstat(path: &Path) -> Result<Metadata, PathError> {
+pub(crate) fn lstat(path: &Path) -> Result<Metadata, PathError> {
     fs::symlink_metadata(path).map_err(|error| PathError::new("lstat", path, error))
 }
 
 /// Go `os.Remove`: a file, a symlink itself, or an empty directory.
-pub(super) fn remove(path: &Path) -> Result<(), PathError> {
+pub(crate) fn remove(path: &Path) -> Result<(), PathError> {
     let Err(file_error) = fs::remove_file(path) else {
         return Ok(());
     };
@@ -101,7 +101,7 @@ pub(super) fn remove(path: &Path) -> Result<(), PathError> {
 }
 
 /// Go `os.MkdirAll(path, 0o700)`.
-pub(super) fn mkdir_all(path: &Path) -> Result<(), PathError> {
+pub(crate) fn mkdir_all(path: &Path) -> Result<(), PathError> {
     if let Ok(metadata) = fs::metadata(path) {
         return if metadata.is_dir() {
             Ok(())
@@ -126,7 +126,7 @@ pub(super) fn mkdir_all(path: &Path) -> Result<(), PathError> {
 }
 
 /// Opens with mode 0600 for files it creates.
-pub(super) fn open_private(path: &Path, options: &mut OpenOptions) -> Result<File, PathError> {
+pub(crate) fn open_private(path: &Path, options: &mut OpenOptions) -> Result<File, PathError> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
     options
@@ -135,7 +135,7 @@ pub(super) fn open_private(path: &Path, options: &mut OpenOptions) -> Result<Fil
 }
 
 /// Go `file.Chmod(0o600)`. Windows modes only carry the read-only flag, unset on these files.
-pub(super) fn make_private(file: &File, path: &Path) -> Result<(), PathError> {
+pub(crate) fn make_private(file: &File, path: &Path) -> Result<(), PathError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -148,7 +148,7 @@ pub(super) fn make_private(file: &File, path: &Path) -> Result<(), PathError> {
 }
 
 /// Go `os.CreateTemp(directory, prefix + "*")`.
-pub(super) fn create_temp(
+pub(crate) fn create_temp(
     directory: &Path,
     prefix: &OsString,
 ) -> Result<(File, PathBuf), PathError> {
@@ -175,17 +175,17 @@ pub(super) fn create_temp(
     }
 }
 
-pub(super) fn write(file: &mut File, path: &Path, data: &[u8]) -> Result<(), PathError> {
+pub(crate) fn write(file: &mut File, path: &Path, data: &[u8]) -> Result<(), PathError> {
     file.write_all(data)
         .map_err(|error| PathError::new("write", path, error))
 }
 
-pub(super) fn sync(file: &File, path: &Path) -> Result<(), PathError> {
+pub(crate) fn sync(file: &File, path: &Path) -> Result<(), PathError> {
     file.sync_all()
         .map_err(|error| PathError::new("sync", path, error))
 }
 
-pub(super) fn rename(from: &Path, to: &Path) -> Result<(), PathError> {
+pub(crate) fn rename(from: &Path, to: &Path) -> Result<(), PathError> {
     fs::rename(from, to).map_err(|source| PathError {
         subject: format!("rename {} {}", from.display(), to.display()),
         source,
@@ -193,7 +193,7 @@ pub(super) fn rename(from: &Path, to: &Path) -> Result<(), PathError> {
 }
 
 /// Makes a rename inside `path` durable. Directories cannot be synced on Windows.
-pub(super) fn sync_directory(path: &Path) -> Result<(), PathError> {
+pub(crate) fn sync_directory(path: &Path) -> Result<(), PathError> {
     if cfg!(windows) {
         return Ok(());
     }
@@ -202,7 +202,7 @@ pub(super) fn sync_directory(path: &Path) -> Result<(), PathError> {
 }
 
 /// Go `filepath.Clean`.
-pub(super) fn clean(path: &Path) -> PathBuf {
+pub(crate) fn clean(path: &Path) -> PathBuf {
     let mut cleaned = PathBuf::new();
     for component in path.components() {
         match component {
@@ -229,7 +229,7 @@ fn push_parent(path: &mut PathBuf) {
 
 /// Go `filepath.EvalSymlinks`: unlike `fs::canonicalize`, relative paths stay relative and
 /// Windows paths get no `\\?\` prefix.
-pub(super) fn eval_symlinks(path: &Path) -> Result<PathBuf, EvalError> {
+pub(crate) fn eval_symlinks(path: &Path) -> Result<PathBuf, EvalError> {
     let split = |path: &Path| -> Vec<OsString> {
         path.components()
             .map(|component| component.as_os_str().to_owned())
@@ -273,7 +273,7 @@ pub(super) fn eval_symlinks(path: &Path) -> Result<PathBuf, EvalError> {
     Ok(clean(&resolved))
 }
 
-pub(super) enum EvalError {
+pub(crate) enum EvalError {
     Path(PathError),
     TooManyLinks,
     NotADirectory,

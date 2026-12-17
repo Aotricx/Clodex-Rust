@@ -6,7 +6,7 @@
 
 mod claims;
 mod error;
-mod fsutil;
+pub(crate) mod fsutil;
 mod lock;
 mod login;
 mod refresh;
