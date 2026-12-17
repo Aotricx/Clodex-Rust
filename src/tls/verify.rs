@@ -3,7 +3,6 @@
 
 use super::x509::{self, Certificate, KU_KEY_CERT_SIGN};
 use std::collections::HashMap;
-use std::net::IpAddr;
 
 /// Maximum certificates in a path (leaf + intermediates + root).
 const MAX_PATH_LEN: usize = 10;
@@ -121,6 +120,7 @@ pub fn verify_chain(
     }
 
     let mut search = Search {
+        host,
         intermediates: &chain[1..],
         roots,
         now,
@@ -137,6 +137,7 @@ pub fn verify_chain(
 }
 
 struct Search<'a> {
+    host: &'a str,
     intermediates: &'a [Certificate],
     roots: &'a RootStore,
     now: i64,
@@ -195,7 +196,7 @@ impl<'a> Search<'a> {
 
     /// Validates CA constraints along a complete path (leaf first, anchor last).
     fn check_path(&self, path: &[&Certificate]) -> Result<(), VerifyError> {
-        let leaf = path[0];
+        let mut budget = 250_000usize;
         for (i, ca) in path.iter().enumerate().skip(1) {
             let is_anchor = i == path.len() - 1;
             check_validity(ca, self.now)?;
@@ -221,7 +222,10 @@ impl<'a> Search<'a> {
             }
             if let Some((_, Some(max))) = ca.basic_constraints {
                 // Number of intermediate CAs below this one (excluding the leaf).
-                let below = i - 1;
+                let below = path[1..i]
+                    .iter()
+                    .filter(|c| c.raw_subject != c.raw_issuer)
+                    .count();
                 if below > max as usize {
                     return Err(VerifyError::Invalid(
                         "x509: too many intermediates for path length constraint".into(),
@@ -237,8 +241,12 @@ impl<'a> Search<'a> {
                 ));
             }
             if let Some(nc) = &ca.name_constraints {
-                for sub in &path[..i] {
-                    check_name_constraints(sub, nc, std::ptr::eq(*sub, leaf))?;
+                for (j, sub) in path[..i].iter().enumerate() {
+                    // RFC 5280 exempts self-issued rollover certificates, never the target.
+                    if j != 0 && sub.raw_subject == sub.raw_issuer {
+                        continue;
+                    }
+                    check_name_constraints(sub, nc, (j == 0).then_some(self.host), &mut budget)?;
                 }
             }
         }
@@ -292,7 +300,8 @@ pub(super) fn check_leaf_usage(leaf: &Certificate) -> Result<(), VerifyError> {
 fn check_name_constraints(
     cert: &Certificate,
     nc: &x509::NameConstraints,
-    is_leaf: bool,
+    host: Option<&str>,
+    budget: &mut usize,
 ) -> Result<(), VerifyError> {
     let violation = || {
         Err(VerifyError::Invalid(
@@ -304,12 +313,22 @@ fn check_name_constraints(
             "x509: unsupported name constraint form in chain".into(),
         ));
     }
-    let mut dns: Vec<&str> = cert.dns_names.iter().map(String::as_str).collect();
-    // Without SANs the legacy CN is not a host identifier (we never match on it).
-    if !is_leaf {
-        dns.clear();
-    }
-    for name in dns {
+    // A wildcard SAN can cover an excluded host even if the literal pattern
+    // does not fall in that subtree. Check the requested identity as well.
+    let dns_host = host.filter(|h| {
+        h.trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_err()
+    });
+    let dns_count = nc.excluded_dns.len() + nc.permitted_dns.len();
+    let ip_count = nc.excluded_ip.len() + nc.permitted_ip.len();
+    let work = (cert.dns_names.len() + 1)
+        .saturating_mul(dns_count)
+        .saturating_add(cert.ip_addresses.len().saturating_mul(ip_count));
+    *budget = budget
+        .checked_sub(work)
+        .ok_or_else(|| VerifyError::Invalid("x509: too many name constraint comparisons".into()))?;
+    for name in cert.dns_names.iter().map(String::as_str).chain(dns_host) {
         if nc
             .excluded_dns
             .iter()
@@ -326,12 +345,7 @@ fn check_name_constraints(
             return violation();
         }
     }
-    let ips: Vec<IpAddr> = if is_leaf {
-        cert.ip_addresses.clone()
-    } else {
-        Vec::new()
-    };
-    for ip in ips {
+    for &ip in &cert.ip_addresses {
         if nc.excluded_ip.iter().any(|n| x509::ip_in_subtree(ip, n)) {
             return violation();
         }

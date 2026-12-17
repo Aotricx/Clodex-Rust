@@ -938,3 +938,35 @@ fn server_certificates_must_allow_signing() {
     assert!(super::der::bit_string_flags(&[7, 0x80]).is_ok());
     assert!(super::trust::verify_server(&[], "example.com", &Verification::System).is_err());
 }
+
+#[test]
+fn issuer_constraints_cover_wildcards_mapped_ips_and_intermediates() {
+    use super::x509::NameConstraints;
+    let mut c = chain("chatgpt.com");
+    let roots = roots();
+    let mut nc = NameConstraints {
+        excluded_dns: vec!["private.example.org".into()],
+        ..Default::default()
+    };
+    c[1].name_constraints = Some(nc.clone());
+    c[0].dns_names = vec!["*.example.org".into()];
+    let rejected = |path: &[Certificate], host| matches!(verify_chain(path,&roots,host,test_now()),Err(VerifyError::Invalid(e)) if e.contains("name constraints"));
+    assert!(rejected(&c, "private.example.org"));
+    assert!(verify_chain(&c, &roots, "public.example.org", test_now()).is_ok());
+    nc.excluded_ip.push((vec![10, 0, 0, 0], vec![255, 0, 0, 0]));
+    c[1].name_constraints = Some(nc.clone());
+    c[0].ip_addresses = vec!["::ffff:10.1.2.3".parse().unwrap()];
+    assert!(rejected(&c, "10.1.2.3"));
+    c[0].ip_addresses.clear();
+    c[1].dns_names = vec!["private.example.org".into()];
+    let mut anchor = verify_chain(&c, &roots, "public.example.org", test_now())
+        .unwrap()
+        .pop()
+        .unwrap();
+    anchor.name_constraints = Some(nc);
+    let mut constrained = RootStore::new();
+    constrained.add(anchor);
+    assert!(
+        matches!(verify_chain(&c,&constrained,"public.example.org",test_now()),Err(VerifyError::Invalid(e)) if e.contains("name constraints"))
+    );
+}

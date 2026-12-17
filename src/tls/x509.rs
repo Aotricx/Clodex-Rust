@@ -353,7 +353,7 @@ impl Certificate {
                         t if t == context_prim(2) => {
                             let s = std::str::from_utf8(gn.contents)
                                 .ok()
-                                .filter(|s| s.is_ascii())
+                                .filter(|s| s.is_ascii() && s.len() <= 254)
                                 .ok_or_else(|| perr("SAN dNSName is malformed"))?;
                             self.dns_names.push(s.to_string());
                         }
@@ -472,6 +472,9 @@ fn parse_subtrees(
             let s = std::str::from_utf8(base.contents)
                 .map_err(|_| perr("name constraint dNSName is malformed"))?
                 .to_ascii_lowercase();
+            if !s.is_ascii() || s.len() > 255 {
+                return Err(perr("invalid DNS constraint"));
+            }
             if permitted {
                 nc.permitted_dns.push(s);
             } else {
@@ -754,7 +757,7 @@ fn describe_names(cert: &Certificate) -> String {
 /// matches the name itself and any subdomain; a leading dot matches only subdomains.
 pub(crate) fn dns_in_subtree(name: &str, constraint: &str) -> bool {
     let name = normalize_host(name);
-    let c = constraint.to_ascii_lowercase();
+    let c = normalize_host(constraint);
     if c.is_empty() {
         return true;
     }
@@ -766,6 +769,12 @@ pub(crate) fn dns_in_subtree(name: &str, constraint: &str) -> bool {
 
 /// Checks an IP address against an (address, mask) constraint.
 pub(crate) fn ip_in_subtree(ip: IpAddr, net: &(Vec<u8>, Vec<u8>)) -> bool {
+    // Host matching identifies mapped IPv6 addresses with their IPv4 equivalent.
+    let ip = if net.0.len() == 4 {
+        canonical_ip(ip)
+    } else {
+        ip
+    };
     let bytes: Vec<u8> = match ip {
         IpAddr::V4(v) => v.octets().to_vec(),
         IpAddr::V6(v) => v.octets().to_vec(),
