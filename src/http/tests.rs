@@ -505,6 +505,31 @@ fn client_disconnect_cancels_the_handler() {
 }
 
 #[test]
+fn disconnects_wake_only_their_own_handlers() {
+    let (tx, rx) = channel();
+    let server = TestServer::new(move |r: &mut ServerRequest, w: &mut ResponseWriter| {
+        w.write_all(b"ready").unwrap();
+        w.flush().unwrap();
+        if r.cancel().sleep(10 * SECOND).is_err() {
+            tx.send(r.url.path.clone()).unwrap();
+        }
+    });
+    let client = client();
+    let mut responses: Vec<_> = (0..24)
+        .map(|i| {
+            let mut response = client.get(&format!("{}/{i}", server.url())).unwrap();
+            response.body.read_exact(&mut [0; 5]).unwrap();
+            Some(response)
+        })
+        .collect();
+    // Exercise removal in the middle of the monitored socket set.
+    for i in (0..24).step_by(2).chain((1..24).step_by(2)) {
+        drop(responses[i].take());
+        assert_eq!(rx.recv_timeout(2 * SECOND).unwrap(), format!("/{i}"));
+    }
+}
+
+#[test]
 fn writes_fail_after_disconnect() {
     let (sender, receiver) = channel();
     let server = TestServer::new(move |request: &mut ServerRequest, w: &mut ResponseWriter| {
@@ -1193,4 +1218,26 @@ fn socks5_proxy() {
     });
     let client = proxied(&url.replace("http://", "socks5://u:pwd@"), "HTTP_PROXY");
     assert_eq!(text(client.get("http://example.com/").unwrap()), "tunnel");
+}
+
+#[test]
+fn rejected_upload_stops_at_socket_backpressure() {
+    let server = TestServer::new(|_: &mut ServerRequest, w: &mut ResponseWriter| {
+        w.error("too large", status::REQUEST_ENTITY_TOO_LARGE);
+    });
+    let mut stream = TcpStream::connect(server.address()).unwrap();
+    stream.set_write_timeout(Some(3 * SECOND)).unwrap();
+    stream.set_read_timeout(Some(3 * SECOND)).unwrap();
+    let size = 32 << 20;
+    write!(
+        stream,
+        "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 413"));
+    // Go half-closes and waits without reading the rejected body. A sender
+    // that ignores the response must not be able to finish a large upload.
+    assert!(stream.write_all(&vec![0; size]).is_err());
 }

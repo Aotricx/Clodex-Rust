@@ -22,7 +22,7 @@ use super::wire::{
     Framer, HeadError, content_length, read_headers, read_line, unexpected_eof, write_chunk,
 };
 use crate::encoding::STD_ENCODING;
-use crate::util::{Cancel, Cancelled, go_quote};
+use crate::util::{Cancel, CancelGuard, Cancelled, go_quote};
 
 const DEFAULT_USER_AGENT: &str = "Go-http-client/1.1";
 /// Go's default `MaxResponseHeaderBytes`.
@@ -550,51 +550,6 @@ impl Conn {
     }
 }
 
-/// Runs an action if a token is cancelled before the guard is dropped.
-struct CancelGuard {
-    child: Cancel,
-    armed: Arc<Mutex<bool>>,
-}
-
-impl CancelGuard {
-    fn new(cancel: &Cancel, action: impl FnOnce() + Send + 'static) -> CancelGuard {
-        let child = cancel.child();
-        let armed = Arc::new(Mutex::new(true));
-        let guard = CancelGuard {
-            child: child.clone(),
-            armed: armed.clone(),
-        };
-        // The thread ends with the guard, which cancels `child`.
-        let spawned = thread::Builder::new()
-            .name("http-cancel".into())
-            .stack_size(64 * 1024)
-            .spawn(move || {
-                child.wait();
-                // Holding the lock keeps a guard being dropped from releasing
-                // the connection while the action runs.
-                if *lock(&armed) {
-                    action();
-                }
-            });
-        drop(spawned);
-        guard
-    }
-
-    fn shutdown(cancel: &Cancel, stream: &dyn Stream) -> Option<CancelGuard> {
-        let socket = stream.interrupt_handle().ok()?;
-        Some(CancelGuard::new(cancel, move || {
-            net::interrupt(&socket);
-        }))
-    }
-}
-
-impl Drop for CancelGuard {
-    fn drop(&mut self) {
-        *lock(&self.armed) = false;
-        self.child.cancel();
-    }
-}
-
 /// What can end one exchange early.
 #[derive(Clone, Default)]
 struct Limits {
@@ -710,10 +665,12 @@ impl Transport {
                 None => self.connect(&route, &limits)?,
             };
             conn.reader.get_mut().deadline = limits.deadline();
-            let guard = limits
-                .cancel
-                .as_ref()
-                .and_then(|cancel| CancelGuard::shutdown(cancel, &*conn.reader.get_ref().stream));
+            let guard = limits.cancel.as_ref().and_then(|cancel| {
+                let socket = conn.reader.get_ref().stream.interrupt_handle().ok()?;
+                Some(cancel.on_cancel(move || {
+                    net::interrupt(&socket);
+                }))
+            });
             match inner.round_trip(&mut conn, &head, &mut request.body, &limits) {
                 Ok((response, keep_alive)) => {
                     // Winsock shutdown can wake the peer and yield its final
@@ -765,7 +722,7 @@ impl Transport {
             })
             .map_err(|e| transport(format!("dial tcp: {}", crate::errno::error_text(&e))))?;
         let _guard = limits.cancel.as_ref().map(|cancel| {
-            CancelGuard::new(cancel, move || {
+            cancel.on_cancel(move || {
                 let _ = sender.send(None);
             })
         });
