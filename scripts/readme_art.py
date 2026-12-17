@@ -218,8 +218,8 @@ def bench(t):
         # Baseline.
         b.append(f'<line x1="{bx}" y1="{y0 + 56}" x2="{bx}" y2="{y0 + 116}" stroke="{t["axis"]}" stroke-width="1"/>')
     b.append(
-        text(0, h - 8, "macOS arm64 · loopback · 200 streaming + 40 buffered clients, 300 ms fake upstream "
-             "(latency = time added on top) · details in docs/BENCHMARKS.md", 11, t["ink2"])
+        text(0, h - 8, "macOS arm64 · loopback · 300 ms fake upstream, latency = time added on top · "
+             "method: Aotricx/Clodex-Rust, docs/BENCHMARKS.md", 11, t["ink2"])
     )
     return svg(w, h, "\n".join(b), "Benchmarks, Rust edition vs Go edition")
 
