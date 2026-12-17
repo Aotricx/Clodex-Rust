@@ -1140,3 +1140,80 @@ fn reject_all_zero_secret_wycheproof_shares_at_tls_boundary() {
     }
     assert_eq!(count, 31);
 }
+
+/// Makes the first intermediate self-issued (a key rollover certificate) and applies `edit` to
+/// the CA directly above it, returning the edited chain and a root store containing the path.
+fn self_issued_below(edit: impl Fn(&mut Certificate)) -> (Vec<Certificate>, RootStore) {
+    let mut c = chain("chatgpt.com");
+    let path = verify_chain(&c, &roots(), "chatgpt.com", test_now()).unwrap();
+    let issuer = c[1].raw_issuer.clone();
+    c[1].raw_subject = issuer.clone();
+    c[0].raw_issuer = issuer;
+    let mut store = RootStore::new();
+    let above = &path[2];
+    match c.iter().position(|x| x == above) {
+        Some(k) => {
+            edit(&mut c[k]);
+            store.add(path.last().unwrap().clone());
+        }
+        None => {
+            let mut anchor = above.clone();
+            edit(&mut anchor);
+            store.add(anchor);
+        }
+    }
+    (c, store)
+}
+
+#[test]
+fn path_length_counts_self_issued_intermediates() {
+    let (c, store) = self_issued_below(|_| {});
+    assert!(verify_chain(&c, &store, "chatgpt.com", test_now()).is_ok());
+    let (c, store) = self_issued_below(|ca| ca.basic_constraints = Some((true, Some(0))));
+    assert!(verify_chain(&c, &store, "chatgpt.com", test_now()).is_err());
+}
+
+#[test]
+fn name_constraints_cover_self_issued_intermediates() {
+    let (mut c, store) = self_issued_below(|ca| {
+        ca.name_constraints = Some(super::x509::NameConstraints {
+            excluded_dns: vec!["private.example.org".into()],
+            ..Default::default()
+        })
+    });
+    assert!(verify_chain(&c, &store, "chatgpt.com", test_now()).is_ok());
+    c[1].dns_names = vec!["private.example.org".into()];
+    assert!(verify_chain(&c, &store, "chatgpt.com", test_now()).is_err());
+}
+
+#[test]
+fn mismatched_key_identifiers_are_tried_last() {
+    let mut c = chain("chatgpt.com");
+    c[1].subject_key_id = Some(vec![0xff; 20]);
+    verify_chain(&c, &roots(), "chatgpt.com", test_now()).unwrap();
+}
+
+#[test]
+fn chains_through_distrusted_keys_are_rejected() {
+    let c = chain("chatgpt.com");
+    let hash =
+        crate::encoding::hex_encode(crate::crypto::sha256(c[1].raw_subject_public_key_info()));
+    let other = "00".repeat(32);
+    let verify = |list: &[&str]| {
+        super::verify::verify_chain_with(&c, &roots(), "chatgpt.com", test_now(), list)
+    };
+    assert!(verify(&[other.as_str()]).is_ok());
+    assert!(
+        matches!(verify(&[hash.as_str()]), Err(VerifyError::Invalid(e)) if e == "x509: no valid chains built")
+    );
+}
+
+#[test]
+fn leaf_validity_is_checked_before_the_hostname() {
+    let c = chain("chatgpt.com");
+    let after = c[0].not_after + 1;
+    assert!(matches!(
+        verify_chain(&c, &roots(), "wrong.example", after),
+        Err(VerifyError::Expired(_))
+    ));
+}

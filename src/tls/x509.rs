@@ -32,6 +32,7 @@ const OID_EXT_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
 const OID_EXT_NAME_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x1e];
 const OID_EXT_AUTHORITY_KEY_ID: &[u8] = &[0x55, 0x1d, 0x23];
 const OID_EXT_EXT_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
+const OID_EXT_AUTHORITY_INFO_ACCESS: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x01];
 
 const OID_EKU_SERVER_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
 const OID_EKU_ANY: &[u8] = &[0x55, 0x1d, 0x25, 0x00];
@@ -130,6 +131,7 @@ pub fn verify_signature(
 pub struct Certificate {
     raw: Vec<u8>,
     tbs: std::ops::Range<usize>,
+    spki: std::ops::Range<usize>,
     pub version: u8,
     pub serial: Vec<u8>,
     pub signature_algorithm: SignatureAlgorithm,
@@ -225,7 +227,10 @@ impl Certificate {
         let not_after = der::parse_time(na.tag, na.contents)?;
         validity.finish()?;
         let subject = t.expect_tlv(der::TAG_SEQUENCE)?;
-        let public_key = parse_spki(t.expect(der::TAG_SEQUENCE)?)?;
+        let spki_tlv = t.expect_tlv(der::TAG_SEQUENCE)?;
+        let spki_start = spki_tlv.raw.as_ptr() as usize - der.as_ptr() as usize;
+        let spki = spki_start..spki_start + spki_tlv.raw.len();
+        let public_key = parse_spki(spki_tlv.contents)?;
         // issuerUniqueID / subjectUniqueID (v2/v3 only)
         t.optional(context_prim(1))?;
         t.optional(context_prim(2))?;
@@ -233,6 +238,7 @@ impl Certificate {
         let mut c = Certificate {
             raw: der.to_vec(),
             tbs,
+            spki,
             version,
             serial,
             signature_algorithm: parse_signature_algorithm(&mut Der::new(outer_alg))?,
@@ -289,6 +295,11 @@ impl Certificate {
     /// The signed TBSCertificate bytes.
     pub fn tbs_der(&self) -> &[u8] {
         &self.raw[self.tbs.clone()]
+    }
+
+    /// The DER SubjectPublicKeyInfo (Go `RawSubjectPublicKeyInfo`).
+    pub fn raw_subject_public_key_info(&self) -> &[u8] {
+        &self.raw[self.spki.clone()]
     }
 
     /// Whether this certificate may act as a CA.
@@ -413,6 +424,18 @@ impl Certificate {
                     }
                 }
                 self.ext_key_usage = Some((server, any));
+            }
+            // RFC 5280 requires these to be non-critical; Go rejects them otherwise.
+            OID_EXT_SUBJECT_KEY_ID | OID_EXT_AUTHORITY_KEY_ID | OID_EXT_AUTHORITY_INFO_ACCESS
+                if critical =>
+            {
+                return Err(perr(match oid {
+                    OID_EXT_SUBJECT_KEY_ID => "subject key identifier incorrectly marked critical",
+                    OID_EXT_AUTHORITY_KEY_ID => {
+                        "authority key identifier incorrectly marked critical"
+                    }
+                    _ => "authority info access incorrectly marked critical",
+                }));
             }
             OID_EXT_SUBJECT_KEY_ID => {
                 self.subject_key_id = Some(d.expect(der::TAG_OCTET_STRING)?.to_vec());
@@ -793,6 +816,35 @@ pub(crate) fn ip_in_subtree(ip: IpAddr, net: &(Vec<u8>, Vec<u8>)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_identifiers_and_aia_must_not_be_critical() {
+        let pem = include_bytes!("testdata/chatgpt.com.pem");
+        let der = &crate::tls::pem::parse_certificates_pem(pem)[0];
+        let mut c = Certificate::from_der(der).unwrap();
+        let aia = [0x30, 0x00];
+        for (oid, value, what) in [
+            (
+                OID_EXT_SUBJECT_KEY_ID,
+                &[4, 1, 7][..],
+                "subject key identifier",
+            ),
+            (
+                OID_EXT_AUTHORITY_KEY_ID,
+                &[0x30, 3, 0x80, 1, 7],
+                "authority key identifier",
+            ),
+            (
+                &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x01],
+                &aia,
+                "authority info access",
+            ),
+        ] {
+            assert!(c.parse_extension(oid, false, value).is_ok(), "{what}");
+            let err = c.parse_extension(oid, true, value).unwrap_err().to_string();
+            assert_eq!(err, format!("x509: {what} incorrectly marked critical"));
+        }
+    }
 
     #[test]
     fn hostname_matching() {

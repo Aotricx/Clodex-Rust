@@ -107,23 +107,48 @@ pub fn verify_chain(
     host: &str,
     now: i64,
 ) -> Result<Vec<Certificate>, VerifyError> {
+    verify_chain_with(chain, roots, host, now, &DISTRUSTED_SPKI_SHA256)
+}
+
+/// SHA-256 hashes of SubjectPublicKeyInfos that Go's `Verify` never accepts in a chain
+/// (crypto/x509 `distrustedSPKIHashes`).
+const DISTRUSTED_SPKI_SHA256: [&str; 8] = [
+    "ebed6475c2c2d80fcb199f3fe8dd6e6b3ce60b77eb15d4e42c3dec0c6f5b5105",
+    "49dd353dc2b919a3770645117d0e60c16115e7d1bc259eefe734b00ea434fe5f",
+    "e0254c7fcdc265e2f0f8a428dabb75ab4ae039b4872d62f5ee57f0877d5a8a41",
+    "5c0660a2b164910d8ff589c18e14552e9e0ec237dcefe2cb736d41a4811f81a0",
+    "43bffa19d6ef651451f6841e019931e96f6f2eaeff28ab4b6f1ce4576de2717b",
+    "63ecefee431d49523bc1136c4e72d0206a477086caf606cd5cf025686c109cf8",
+    "ec4ffa1ad0ac88081314b7aaffef6a91f97cd57291bb5ba686c5415f5eb4f6b6",
+    "92c063d67e8f14db71d288e11266ffdaf69cbf115f7bab14f3bc2f68d25e0e30",
+];
+
+pub(super) fn verify_chain_with(
+    chain: &[Certificate],
+    roots: &RootStore,
+    host: &str,
+    now: i64,
+    distrusted: &[&str],
+) -> Result<Vec<Certificate>, VerifyError> {
     let leaf = chain
         .first()
         .ok_or_else(|| VerifyError::Invalid("tls: server sent no certificates".into()))?;
-    x509::verify_hostname(leaf, host).map_err(|e| VerifyError::Hostname(e.0))?;
-    check_validity(leaf, now)?;
-    check_leaf_usage(leaf)?;
+    // Go's order: critical extensions and validity (isValid), then the hostname.
     if let Some(oid) = leaf.unhandled_critical.first() {
         return Err(VerifyError::Invalid(format!(
             "x509: unhandled critical extension {oid}"
         )));
     }
+    check_validity(leaf, now)?;
+    x509::verify_hostname(leaf, host).map_err(|e| VerifyError::Hostname(e.0))?;
+    check_leaf_usage(leaf)?;
 
     let mut search = Search {
         host,
         intermediates: &chain[1..],
         roots,
         now,
+        distrusted,
         checks: 0,
         last_err: None,
     };
@@ -141,6 +166,7 @@ struct Search<'a> {
     intermediates: &'a [Certificate],
     roots: &'a RootStore,
     now: i64,
+    distrusted: &'a [&'a str],
     checks: usize,
     last_err: Option<VerifyError>,
 }
@@ -162,18 +188,27 @@ impl<'a> Search<'a> {
             .iter()
             .filter(|c| c.raw_subject == child.raw_issuer)
             .map(|c| (c, false));
-        let candidates: Vec<(&'a Certificate, bool)> = roots.chain(inters).collect();
+        let mut candidates: Vec<(&'a Certificate, bool)> = roots.chain(inters).collect();
+        // Like Go's findPotentialParents: matching key IDs first, then candidates where only
+        // one side has a key ID, then mismatches (still tried), each group roots first.
+        candidates.sort_by_key(|(cand, is_root)| {
+            let akid = child.authority_key_id.as_deref().unwrap_or_default();
+            let skid = cand.subject_key_id.as_deref().unwrap_or_default();
+            let rank = if akid == skid {
+                0
+            } else if akid.is_empty() || skid.is_empty() {
+                1
+            } else {
+                2
+            };
+            (!is_root, rank)
+        });
         for (cand, is_root) in candidates {
             if path.contains(&cand) {
                 continue;
             }
             if self.checks >= MAX_SIGNATURE_CHECKS {
                 return false;
-            }
-            if let (Some(akid), Some(skid)) = (&child.authority_key_id, &cand.subject_key_id)
-                && akid != skid
-            {
-                continue;
             }
             self.checks += 1;
             if let Err(e) = child.check_signature_from(cand) {
@@ -221,12 +256,9 @@ impl<'a> Search<'a> {
                 ));
             }
             if let Some((_, Some(max))) = ca.basic_constraints {
-                // Number of intermediate CAs below this one (excluding the leaf).
-                let below = path[1..i]
-                    .iter()
-                    .filter(|c| c.raw_subject != c.raw_issuer)
-                    .count();
-                if below > max as usize {
+                // Every certificate between the leaf and this CA counts, self-issued or not
+                // (Go's isValid; stricter than RFC 5280).
+                if i - 1 > max as usize {
                     return Err(VerifyError::Invalid(
                         "x509: too many intermediates for path length constraint".into(),
                     ));
@@ -241,14 +273,20 @@ impl<'a> Search<'a> {
                 ));
             }
             if let Some(nc) = &ca.name_constraints {
+                // Go checks every certificate below the constraint, including self-issued
+                // ones (stricter than RFC 5280).
                 for (j, sub) in path[..i].iter().enumerate() {
-                    // RFC 5280 exempts self-issued rollover certificates, never the target.
-                    if j != 0 && sub.raw_subject == sub.raw_issuer {
-                        continue;
-                    }
                     check_name_constraints(sub, nc, (j == 0).then_some(self.host), &mut budget)?;
                 }
             }
+        }
+        let distrusted = path.iter().any(|c| {
+            let hash =
+                crate::encoding::hex_encode(crate::crypto::sha256(c.raw_subject_public_key_info()));
+            self.distrusted.contains(&hash.as_str())
+        });
+        if distrusted {
+            return Err(VerifyError::Invalid("x509: no valid chains built".into()));
         }
         Ok(())
     }
