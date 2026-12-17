@@ -13,6 +13,8 @@
 //! * Syntax error messages match Go's `json.Unmarshal` (`unexpected end of JSON input`,
 //!   `invalid character 'x' looking for beginning of value`, ...).
 
+pub mod decode;
+
 use std::fmt;
 
 /// A JSON number, stored as its exact (validated) source text.

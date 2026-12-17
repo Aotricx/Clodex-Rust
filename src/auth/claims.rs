@@ -6,6 +6,7 @@ use super::error::AuthError;
 use super::store::File;
 use crate::crypto::sha256;
 use crate::encoding::{RAW_URL_ENCODING, hex_encode};
+use crate::json::decode::{Decode, Decoder, unmarshal};
 use crate::json::{self, Raw, Value};
 use crate::redact::go_lossy;
 use crate::util::{format_rfc3339_nano, from_unix, go_quote};
@@ -67,91 +68,52 @@ struct AuthClaims {
     fedramp: bool,
 }
 
-/// Where a claim is stored.
-enum Field<'a> {
-    Text(&'a mut String),
-    Flag(&'a mut bool),
-    Seconds(&'a mut Option<i64>),
-    Profile(&'a mut Option<Profile>),
-    Auth(&'a mut Option<AuthClaims>),
+#[derive(Default)]
+struct JwtPayload {
+    expires_at: Option<i64>,
+    email: String,
+    profile: Option<Profile>,
+    auth: Option<AuthClaims>,
+    direct: AuthClaims,
 }
 
-struct Mismatch;
-
-/// Go's `json.Unmarshal` into a struct: unknown members are skipped, names match
-/// case-insensitively when not exact, repeated members overwrite or merge, and null leaves
-/// plain fields alone.
-fn decode_object(source: &str, fields: &mut [(&str, Field<'_>)]) -> Result<(), Mismatch> {
-    let members = json::split_object(source)
-        .map_err(|_| Mismatch)?
-        .ok_or(Mismatch)?;
-    for (key, value) in members {
-        let index = fields
-            .iter()
-            .position(|(name, _)| *name == key)
-            .or_else(|| {
-                let folded = fold_name(&key);
-                fields.iter().position(|(name, _)| *name == folded)
-            });
-        if let Some(index) = index {
-            fields[index].1.store(&value)?;
-        }
+impl Decode for JwtPayload {
+    fn decode(&mut self, raw: &Raw, decoder: &mut Decoder) {
+        let mut fields: Vec<(&'static str, &mut dyn Decode)> = vec![
+            ("exp", &mut self.expires_at),
+            ("email", &mut self.email),
+            ("https://api.openai.com/profile", &mut self.profile),
+            ("https://api.openai.com/auth", &mut self.auth),
+        ];
+        fields.extend(self.direct.fields());
+        decoder.object(raw, "auth.jwtPayload", &mut fields);
     }
-    Ok(())
 }
 
-/// Go's case folding for JSON member names, as far as it can reach an ASCII name.
-fn fold_name(name: &str) -> String {
-    name.chars()
-        .map(|c| match c {
-            '\u{17f}' => 's',  // long s
-            '\u{212a}' => 'k', // Kelvin sign
-            c => c.to_ascii_lowercase(),
-        })
-        .collect()
+impl Decode for Profile {
+    fn decode(&mut self, raw: &Raw, decoder: &mut Decoder) {
+        decoder.object(
+            raw,
+            r#"struct { Email string "json:\"email\"" }"#,
+            &mut [("email", &mut self.email)],
+        );
+    }
 }
 
-impl Field<'_> {
-    fn store(&mut self, raw: &Raw) -> Result<(), Mismatch> {
-        let null = raw.as_str() == "null";
-        match self {
-            Field::Profile(slot) if null => **slot = None,
-            Field::Auth(slot) if null => **slot = None,
-            Field::Seconds(slot) if null => **slot = None,
-            Field::Text(_) | Field::Flag(_) if null => {}
-            Field::Profile(slot) => {
-                let profile = slot.get_or_insert_default();
-                decode_object(
-                    raw.as_str(),
-                    &mut [("email", Field::Text(&mut profile.email))],
-                )?;
-            }
-            Field::Auth(slot) => {
-                let auth = slot.get_or_insert_default();
-                decode_object(raw.as_str(), &mut auth.fields())?;
-            }
-            Field::Text(slot) => match raw.parse() {
-                Ok(Value::String(text)) => **slot = text,
-                _ => return Err(Mismatch),
-            },
-            Field::Flag(slot) => match raw.parse() {
-                Ok(Value::Bool(flag)) => **slot = flag,
-                _ => return Err(Mismatch),
-            },
-            Field::Seconds(slot) => **slot = Some(raw.as_str().parse().map_err(|_| Mismatch)?),
-        }
-        Ok(())
+impl Decode for AuthClaims {
+    fn decode(&mut self, raw: &Raw, decoder: &mut Decoder) {
+        decoder.object(raw, "auth.authClaims", &mut self.fields());
     }
 }
 
 impl AuthClaims {
-    fn fields(&mut self) -> [(&'static str, Field<'_>); 5] {
+    fn fields(&mut self) -> [(&'static str, &mut dyn Decode); 5] {
         [
-            ("chatgpt_plan_type", Field::Text(&mut self.plan)),
-            ("chatgpt_account_id", Field::Text(&mut self.account_id)),
-            ("chatgpt_user_id", Field::Text(&mut self.chatgpt_user_id)),
-            ("user_id", Field::Text(&mut self.user_id)),
-            ("chatgpt_account_is_fedramp", Field::Flag(&mut self.fedramp)),
+            ("chatgpt_plan_type", &mut self.plan),
+            ("chatgpt_account_id", &mut self.account_id),
+            ("chatgpt_user_id", &mut self.chatgpt_user_id),
+            ("user_id", &mut self.user_id),
+            ("chatgpt_account_is_fedramp", &mut self.fedramp),
         ]
     }
 
@@ -185,22 +147,15 @@ pub fn parse_jwt_claims(token: &str) -> Result<Claims, AuthError> {
         return Err(invalid("invalid JWT payload JSON object"));
     }
 
-    let mut expires_at = None;
-    let mut email = String::new();
-    let mut profile: Option<Profile> = None;
-    let mut auth: Option<AuthClaims> = None;
-    let mut direct = AuthClaims::default();
-    let mut fields = vec![
-        ("exp", Field::Seconds(&mut expires_at)),
-        ("email", Field::Text(&mut email)),
-        (
-            "https://api.openai.com/profile",
-            Field::Profile(&mut profile),
-        ),
-        ("https://api.openai.com/auth", Field::Auth(&mut auth)),
-    ];
-    fields.extend(direct.fields());
-    decode_object(&payload, &mut fields).map_err(|_| invalid("invalid JWT payload JSON"))?;
+    let mut decoded = JwtPayload::default();
+    unmarshal(&payload, &mut decoded).map_err(|_| invalid("invalid JWT payload JSON"))?;
+    let JwtPayload {
+        expires_at,
+        email,
+        profile,
+        auth,
+        direct,
+    } = decoded;
 
     let selected = match auth {
         Some(auth) => auth.merge(direct),
